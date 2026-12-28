@@ -352,3 +352,31 @@ func TestQuizDeadlineOrder(t *testing.T) {
 	s := newQuizListSheet(t, f)
 	requireText(t, s.page("/quiz"), "오늘 13:00까지 · 2시간 10분 남음", "내일 10:50까지", "기한 지남", "지금 풀 문제")
 }
+
+func TestQuizStockListAndDetailBeforeReveal(t *testing.T) {
+	f := &quizListFixture{}
+	f.detail = quizAllKinds()
+	q := &f.detail.Question
+	q.Symbol, q.TF = "NASDAQ:AAPL", "1d"
+	f.rows = []predictions.QuizSummary{{ID: q.ID, Symbol: q.Symbol, TF: q.TF, Prompt: q.Prompt, ItemCount: len(f.detail.Items)}}
+	src := &quizBlockedBars{}
+	h, err := New(&fixture{}, WithQuiz(f), WithQuizBars(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &sheet{t: t, h: h}
+	for _, path := range []string{"/quiz", "/quiz/9"} {
+		w := s.do(http.MethodGet, path, "", "", &quizOperator)
+		if w.Code != http.StatusOK || src.calls.Load() != 0 {
+			t.Fatalf("%s = %d after %d reads", path, w.Code, src.calls.Load())
+		}
+		body := w.Body.String()
+		requireText(t, body, q.Symbol)
+		if path == "/quiz/9" {
+			requireText(t, body, "이 종목은 저장 봉이 없어 차트를 그릴 수 없습니다.")
+			rejectText(t, body, "quiz-chart-canvas")
+		}
+		_, main, _ := strings.Cut(body, "<main>")
+		rejectText(t, main, "secret", "order_block", "111.111", "매수 박스", "answer_key", "anchors", "source_ref")
+	}
+}

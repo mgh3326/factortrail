@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/auth"
+	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 	"github.com/mgh3326/factortrail/internal/providers/chartapi"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
@@ -438,6 +440,153 @@ func TestQuiz12hCitesABarWithATradeFreePart(t *testing.T) {
 			bars, err := storedQuizBarsRange(context.Background(), nil, tc.chart, nil, "UPBIT:BTCKRW", "12h", start, start.Add(12*time.Hour))
 			if err != nil || len(bars) != 1 || bars[0] != tc.want {
 				t.Fatalf("range = %+v, %v; want %+v", bars, err, tc.want)
+			}
+		})
+	}
+}
+
+func dailyStockArgs(symbol string, friday, monday, cutoff time.Time) map[string]any {
+	args := quizSaveArgs()
+	args["symbol"], args["tf"], args["cutoff_at"] = symbol, "1d", cutoff.Format(time.RFC3339)
+	items := args["items"].([]any)
+	for _, raw := range items {
+		item := raw.(map[string]any)
+		item["evidence"] = map[string]any{"anchors": []any{map[string]any{"bar_open_at": friday.Format(time.RFC3339), "price": "7111"}}}
+	}
+	items[0].(map[string]any)["answer_key"].(map[string]any)["anchors"] = []any{map[string]any{"bar_open_at": monday.Format(time.RFC3339), "price": "7222"}}
+	items[0].(map[string]any)["focus"] = map[string]any{"from": friday.Format(time.RFC3339), "until": args["cutoff_at"]}
+	return args
+}
+
+func stockQuizDay(open time.Time, venue string) chartseries.Bar {
+	return chartseries.Bar{Row: chartseries.Row{At: open, Venue: venue, Low: "7000", High: "7400"}, End: open.Add(6*time.Hour + 30*time.Minute), Complete: true}
+}
+
+func TestQuizStockDaily(t *testing.T) {
+	for _, tc := range []struct {
+		symbol, market, ticker, venue string
+		hour, minute                  int
+	}{
+		{"KRX:005930", "kr", "005930", "KRX", 0, 0},
+		{"NASDAQ:AAPL", "us", "AAPL", "NASD", 14, 30},
+	} {
+		t.Run(tc.symbol, func(t *testing.T) {
+			friday := time.Date(2026, 2, 20, tc.hour, tc.minute, 0, 0, time.UTC)
+			monday := friday.AddDate(0, 0, 3)
+			bars := []chartseries.Bar{stockQuizDay(friday, tc.venue), stockQuizDay(monday, tc.venue)}
+			cutoff := bars[1].End
+			reads := 0
+			reader := storedChartFunc(func(_ context.Context, q chartseries.Request) (chartseries.Result, error) {
+				reads++
+				if q.Market != tc.market || q.Symbol != tc.ticker || q.TF != "1d" || !q.AsOf.Equal(cutoff) || q.Until.After(cutoff) {
+					t.Fatalf("unexpected daily read: %+v", q)
+				}
+				return chartseries.Result{Bars: bars}, nil
+			})
+			store := &comparisonQuizFixture{}
+			s := predServer(t, Options{Quiz: store, StoredChart: reader})
+			noSecret(t, "save", s.call(t, "quiz_question_save", dailyStockArgs(tc.symbol, friday, monday, cutoff)))
+			if reads == 0 {
+				t.Fatal("save skipped the stock reader")
+			}
+			before := reads
+			get := s.call(t, "quiz_get", idArgs)
+			noSecret(t, "get", get)
+			if !strings.Contains(get.text(), tc.symbol) {
+				t.Fatal(get.text())
+			}
+			for seq, answer := range map[int]map[string]any{
+				1: {"concept": "liquidity_sweep", "anchors": []any{map[string]any{"bar_open_at": monday.AddDate(0, 0, -1).Format(time.RFC3339), "price": "7222"}}},
+				2: {"field": "neckline", "price": "7333"},
+				4: {"direction": "down"},
+			} {
+				if tr := s.call(t, "quiz_answer_record", answerArgs(seq, answer)); tr.IsError {
+					t.Fatal(tr.text())
+				}
+			}
+			out := decode[quizRevealOut](t, s.call(t, "quiz_reveal", idArgs))
+			if out.Question.Status != "revealed" || reads != before {
+				t.Fatalf("status %s, reads %d -> %d", out.Question.Status, before, reads)
+			}
+			for _, i := range []int{0, 1, 3} {
+				grades := out.Question.Items[i].Answers[0].Grades
+				if len(grades) != 1 || grades[0].Result != "correct" || grades[0].Grader != "auto" {
+					t.Errorf("item %d grades = %+v", i+1, grades)
+				}
+			}
+		})
+	}
+}
+
+func TestQuizStockRefusals(t *testing.T) {
+	open := time.Date(2026, 2, 23, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct{ name, code, reason string }{
+		{"hour", codeUnsupportedSymbol, "1d"},
+		{"four hours", codeUnsupportedSymbol, "1d"},
+		{"still open", codeInvalidArgument, "no stored"},
+		{"missing", codeInvalidArgument, "no stored"},
+		{"incomplete", codeInvalidArgument, "no stored"},
+		{"wrong open", codeInvalidArgument, "no stored"},
+		{"wrong venue", codeInvalidArgument, "no stored"},
+		{"evidence price", codeInvalidArgument, "outside"},
+		{"identify price", codeInvalidArgument, "outside"},
+		{"zone high", codeInvalidArgument, "outside"},
+		{"declaration", codeInvalidArgument, "first_hit"},
+		{"key first hit", codeInvalidArgument, "first_hit"},
+		{"bad code", codeUnsupportedSymbol, ""},
+		{"bad dot", codeUnsupportedSymbol, ""},
+		{"unconfigured", codeNotConfigured, ""},
+		{"failed", codeUpstream, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bar := stockQuizDay(open, "KRX")
+			args := dailyStockArgs("KRX:005930", open, open, bar.End)
+			items := args["items"].([]any)
+			key := func(i int) map[string]any { return items[i].(map[string]any)["answer_key"].(map[string]any) }
+			store := &comparisonQuizFixture{}
+			opts := Options{Quiz: store, Chart: structureChartSource{}, StoredChart: storedChartFunc(func(_ context.Context, _ chartseries.Request) (chartseries.Result, error) {
+				if tc.name == "failed" {
+					return chartseries.Result{}, errors.New("reader failure")
+				}
+				if tc.name == "missing" {
+					return chartseries.Result{}, nil
+				}
+				return chartseries.Result{Bars: []chartseries.Bar{bar}}, nil
+			})}
+			switch tc.name {
+			case "hour":
+				args["tf"] = "1h"
+			case "four hours":
+				args["tf"] = "4h"
+			case "still open":
+				bar.End = bar.End.Add(time.Second)
+			case "incomplete":
+				bar.Complete = false
+			case "wrong open":
+				bar.At = bar.At.Add(time.Second)
+			case "wrong venue":
+				bar.Venue = "NXT"
+			case "evidence price":
+				items[0].(map[string]any)["evidence"].(map[string]any)["anchors"].([]any)[0].(map[string]any)["price"] = "6999"
+			case "zone high":
+				a := items[0].(map[string]any)["evidence"].(map[string]any)["anchors"].([]any)[0].(map[string]any)
+				a["kind"], a["price_high"] = "zone", "7401"
+			case "identify price":
+				key(0)["anchors"].([]any)[0].(map[string]any)["price"] = "7401"
+			case "declaration":
+				items[3].(map[string]any)["first_hit"] = map[string]any{"entry": "7200", "stop": "7000", "target": "7400"}
+			case "key first hit":
+				key(3)["first_hit"] = "stop"
+			case "bad code":
+				args["symbol"] = "KRX:12345"
+			case "bad dot":
+				args["symbol"] = "NYSE:BRK-B"
+			case "unconfigured":
+				opts.StoredChart = nil
+			}
+			tr := predServer(t, opts).call(t, "quiz_question_save", args)
+			if !tr.IsError || !strings.HasPrefix(tr.text(), tc.code) || !strings.Contains(tr.text(), tc.reason) || len(store.questions) != 0 {
+				t.Fatalf("result %s, saved %d", tr.text(), len(store.questions))
 			}
 		})
 	}

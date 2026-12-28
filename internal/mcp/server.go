@@ -98,7 +98,7 @@ type Options struct {
 	// symbols), and Retro and Klines are not read for them. Nil keeps the
 	// readers above.
 	Chart chartapi.Source
-	// StoredChart supplies the board’s stored KR and US chart bars.
+	// StoredChart supplies stored KR and US bars for charts and quiz validation.
 	StoredChart chartseries.Source
 	Logger      *slog.Logger
 	upbit       *upbitCandles
@@ -200,7 +200,7 @@ func NewHandler(o Options) (http.Handler, error) {
 		}
 	}
 	if o.Quiz != nil {
-		tools = append(tools, quizTools(o.Quiz, bars, o.Chart, o.Klines)...)
+		tools = append(tools, quizTools(o.Quiz, bars, o.Chart, o.Klines, o.StoredChart)...)
 	}
 	if o.TopDown != nil {
 		if owner, ok := soleOperator(o.OperatorEmails); ok {

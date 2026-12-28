@@ -275,12 +275,26 @@ const (
 	MaxQuizHistoryBars = 1500
 )
 
+// IsQuizStock distinguishes session-based questions from continuous markets.
+// The quiz writer validates the ticker with the chart_bars_until parser.
+func IsQuizStock(symbol string) bool {
+	exchange, _, _ := strings.Cut(symbol, ":")
+	switch exchange {
+	case "KRX", "NASDAQ", "NYSE", "AMEX":
+		return true
+	}
+	return false
+}
+
 func (q QuizQuestion) normalizedFocus(f *QuizFocus) (*QuizFocus, error) {
 	if f == nil {
 		return nil, nil
 	}
 	step := QuizTimeframes[q.TF]
-	end := q.CutoffAt.Truncate(step)
+	end := q.CutoffAt
+	if !IsQuizStock(q.Symbol) {
+		end = end.Truncate(step)
+	}
 	if f.From.IsZero() || !f.From.Before(f.Until) || f.Until.After(end) {
 		return nil, invalid("focus needs from < until within the bars closed by cutoff_at")
 	}
@@ -468,6 +482,9 @@ func (q QuizQuestion) normalizedItem(item QuizItem) (QuizItem, error) {
 	if item.Evidence, err = json.Marshal(evidence); err != nil {
 		return item, err
 	}
+	if IsQuizStock(q.Symbol) && declaresFirstHit(item.FirstHit) {
+		return item, invalid(stockFirstHitError)
+	}
 	if item.AnswerKey, err = q.normalizedKey(item); err != nil {
 		return item, err
 	}
@@ -609,6 +626,9 @@ func (q QuizQuestion) normalizedKey(item QuizItem) (json.RawMessage, error) {
 		var k outcomeValue
 		if err := decodeObject(item.AnswerKey, &k); err != nil {
 			return nil, invalid("an outcome_guess key is {direction, first_hit?}")
+		}
+		if IsQuizStock(q.Symbol) && k.FirstHit != "" {
+			return nil, invalid(stockFirstHitError)
 		}
 		if k.FirstHit != "" && declaresFirstHit(item.FirstHit) {
 			return nil, invalid("an outcome_guess key holds no first_hit when the item declares one")

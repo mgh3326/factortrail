@@ -11,6 +11,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	gmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/providers/chartapi"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
@@ -28,12 +29,12 @@ type QuizStore interface {
 	InsertQuizGrade(context.Context, predictions.QuizGrade) (predictions.QuizGradeRow, error)
 }
 
-func quizTools(store QuizStore, retro GetBarsReader, chart chartapi.Source, klines KlineReader) []tool {
+func quizTools(store QuizStore, retro GetBarsReader, chart chartapi.Source, klines KlineReader, stored chartseries.Source) []tool {
 	comparison, _ := store.(quizComparisonStore)
 	tools := []tool{
 		{"quiz_archive", func(s *gmcp.Server, _ Retro) { registerQuizArchive(s, store) }},
 		{"quiz_question_save", func(s *gmcp.Server, _ Retro) {
-			registerQuizQuestionSave(s, store, comparison, retro, chart, klines)
+			registerQuizQuestionSave(s, store, comparison, retro, chart, klines, stored)
 		}},
 		{"quiz_answer_record", func(s *gmcp.Server, _ Retro) { registerQuizAnswerRecord(s, store) }},
 		{"quiz_reveal", func(s *gmcp.Server, _ Retro) { registerQuizReveal(s, store, retro, chart, klines) }},
@@ -118,21 +119,21 @@ func quizIDProp(desc string) *jsonschema.Schema {
 }
 
 const quizShapes = "answer_key by kind, and the answer the operator gives (prices and r are decimal strings, bar_open_at is RFC3339): " +
-	"identify {concept, anchors:[{bar_open_at, price?}], tolerance_pct?}, concept equal to the item's and anchors on bars that have closed by cutoff_at on BINANCE and UPBIT, or bars that open before cutoff_at on other exchanges, tolerance_pct a number from above 0 to 5 (default 0.5); answer {concept, anchors} with a rationale. Auto grade: correct when the concept matches and every key anchor has an answer anchor within 2 bars and, when the key anchor has a price, within tolerance_pct of it; partial when only the concept matches; else incorrect. " +
+	"identify {concept, anchors:[{bar_open_at, price?}], tolerance_pct?}, concept equal to the item's and anchors on bars that have closed by cutoff_at on all supported exchanges, tolerance_pct a number from above 0 to 5 (default 0.5); answer {concept, anchors} with a rationale. Auto grade: correct when the concept matches and every key anchor has an answer anchor within 2 bars and, when the key anchor has a price, within tolerance_pct of it; partial when only the concept matches; else incorrect. " +
 	"level {field, price, tolerance_pct?}, field entry, stop, target, invalidation, box_top, box_bottom, neckline, tp1 or tp2, tolerance_pct a number from above 0 to 5 (default 0.5; the legacy string \"0\" is exact); answer {field, price}; correct within tolerance. " +
 	"number {field, value, tolerance_pct?, unit?}, field quantity, notional, exposure_pct, loss_pct, avg_price, planned_loss or r, value a decimal string, tolerance_pct a number from above 0 to 5 (default 0.5), unit an optional one-line label; answer {field, value} with the same field; auto grade correct when the field matches and the value is within tolerance_pct of the key's value, incorrect otherwise. " +
 	"yes_no {value}; answer {value}. " +
 	"choice {options:[text,...], correct:[index,...]}, indexes from 0; answer {correct}; exact. " +
 	"plan {entry, stop, tp1, tp2?, r?, decision, tolerance_pct?:{entry?, stop?, tp1?, tp2?}}, decision enter, wait or pass, prices ordered as a long or a short; answer {entry, stop, tp1, tp2?, r?, decision}. Auto grade: incorrect when the decision differs; correct when every price of the key is within its tolerance and a stated r is within 0.1 of |tp1-entry|/|entry-stop| of the key's plan or of the answer's own; else partial. A key with r asks for it. " +
 	"free {} or {text} (a model answer), for reasons for and against and the like; answer {text}; never auto-graded, only a claude grade. " +
-	"outcome_guess {direction, first_hit?}, direction up, down or range, first_hit target, stop or none; answer the same shape, asked before the reveal. An item may declare first_hit {entry, stop, target} (prices, ordered as a long or a short, stop first): then the answer's first_hit is asked, and the key holds no first_hit. At the reveal the stored bars of the window decide it: the entry fills first, then whichever of stop or target the bars reach first, a bar reaching both is stop, neither is none; a window with a missing bar leaves the part ungraded. Auto-graded for mode resolved only; for live leave direction out when it is not known yet and grade later with quiz_grade_record."
+	"outcome_guess {direction, first_hit?}, direction up, down or range, first_hit target, stop or none; answer the same shape, asked before the reveal. For stocks only direction is supported. On crypto an item may declare first_hit {entry, stop, target} (prices, ordered as a long or a short, stop first): then the answer's first_hit is asked, and the key holds no first_hit. At the reveal the stored bars of the window decide it: the entry fills first, then whichever of stop or target the bars reach first, a bar reaching both is stop, neither is none; a window with a missing bar leaves the part ungraded. Auto-graded for mode resolved only; for live leave direction out when it is not known yet and grade later with quiz_grade_record."
 
 const quizLectureMap = "Concept to lecture numbers: liquidity_sweep 4; trendline 5,6; channel 5,6; " +
 	"order_block 7,8; fvg 9,10; general chart patterns 11; cup_handle 12; diamond 13; " +
 	"adam_eve/double 14; fakeout 15; trap 16; top-down 17; chart hygiene 18; risk_reward 19; stop and 1% risk 20; " +
 	"position sizing 21; setup selection and journal 22; review and discipline 23."
 
-func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizComparisonStore, retro GetBarsReader, chart chartapi.Source, klines KlineReader) {
+func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizComparisonStore, retro GetBarsReader, chart chartapi.Source, klines KlineReader, stored chartseries.Source) {
 	no := false
 	anchor := closedObject([]string{"bar_open_at"}, map[string]*jsonschema.Schema{
 		"bar_open_at": rfc3339Prop("Open time of the bar."),
@@ -180,6 +181,7 @@ func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizCo
 			"An item may carry its own question and up to three hints. Both are readable before the reveal; neither may state the answer; hints are shown only when the reader asks. On an identify item a question or hint naming the item's concept id or its Korean name is refused; no other kind is checked, so that is the author's responsibility. With replaces, only what this save gives is stored: nothing is copied from the old question. " +
 			"Keep the prompt short. Put each item's public time range and reference prices in focus instead of listing them in the prompt. Focus is shown before the reveal; never put answer locations or prices there. " +
 			"cutoff_at ends the data the operator may see: read it with chart_bars_until(cutoff=cutoff_at); all cited bars must have closed by cutoff_at, which must not be in the future. outcome_until ends the window the key is judged on, at or after cutoff_at; for mode resolved it must not be in the future (read those bars to write the key). For 12h questions read chart_bars_until with tf=4h. Cite the 00:00 or 12:00 UTC open; it is verified from its three stored 4h bars. " +
+			"For stocks use only 1d, cite the exact bar_open_at returned by chart_bars_until, and omit first_hit from both item and key. Stock focus.until can reach cutoff_at, with up to 1500 days of history. " +
 			"Crypto cutoffs in the sealed test window are saved with sealed_window and a note. Rows are append-only. " + quizShapes,
 		InputSchema: closedObject(
 			[]string{"symbol", "tf", "cutoff_at", "outcome_until", "mode", "prompt", "items"},
@@ -187,8 +189,8 @@ func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizCo
 				"author":        {Type: "string", MinLength: intPtr(1), MaxLength: intPtr(predictions.MaxAuthor), Description: "Writer name, for example writer-a. Required unless supplied by the verified Access audience mapping."},
 				"replaces":      quizIDProp("Archive this existing question in the same save, with the new question as its replacement."),
 				"request_id":    quizIDProp("Shared request this question answers."),
-				"symbol":        strProp("EXCHANGE:TICKER, UPBIT:BTCKRW or BINANCE:BTCUSDT."),
-				"tf":            enumProp("Bar timeframe of the question.", "15m", "1h", "4h", "12h", "1d"),
+				"symbol":        strProp("EXCHANGE:TICKER, UPBIT:BTCKRW, BINANCE:BTCUSDT, KRX:<6-character code>, NASDAQ:<symbol>, NYSE:<symbol> or AMEX:<symbol> (dot form, e.g. NYSE:BRK.B)."),
+				"tf":            enumProp("Bar timeframe of the question. Stocks support 1d only.", "15m", "1h", "4h", "12h", "1d"),
 				"cutoff_at":     rfc3339Prop("The data the operator may see ends here."),
 				"answer_until":  rfc3339Prop("답 기한은 저장 시에만 지정하며 cutoff_at과 저장 시각보다 늦고 outcome_until 이하여야 합니다."),
 				"outcome_until": rfc3339Prop("End of the window the key is judged on."),
@@ -231,7 +233,11 @@ func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizCo
 				Question: item.Question, Hints: item.Hints,
 			})
 		}
-		if comparison != nil {
+		if comparison != nil || predictions.IsQuizStock(q.Symbol) {
+			sym, err := parseQuizSymbol(q.Symbol, q.TF)
+			if err != nil {
+				return nil, nil, err
+			}
 			// The check takes its own normalized copy. The store normalizes the
 			// caller's question once, so a declaration written back into evidence
 			// here would be refused a second time.
@@ -241,7 +247,7 @@ func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizCo
 			}
 			barCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 			defer cancel()
-			if err := checkQuizStoredBars(barCtx, checked, retro, chart, klines); err != nil {
+			if err := checkQuizStoredBars(barCtx, checked, sym, retro, chart, klines, stored); err != nil {
 				if errors.Is(err, predictions.ErrInvalid) {
 					return nil, nil, quizStoreError(err)
 				}
@@ -333,7 +339,7 @@ func registerQuizReveal(s *gmcp.Server, store QuizStore, retro GetBarsReader, ch
 		Name: "quiz_reveal",
 		Description: "Reveal one question, for good: write its reveal, grade every answer made before it and return the keys, evidence, explanations and grades. " +
 			"Call it only when the operator has finished answering: a later answer is never scored. A missing outcome_guess answer is reported in warnings and does not stop the reveal. " +
-			"Free items are not auto-graded, and rationale text never is: record a claude grade for them with quiz_grade_record. Calling it again changes nothing.",
+			"Stock questions need no outcome bars for grading. Free items are not auto-graded, and rationale text never is: record a claude grade for them with quiz_grade_record. Calling it again changes nothing.",
 		InputSchema: quizIDSchema(),
 		Annotations: &gmcp.ToolAnnotations{DestructiveHint: &no, IdempotentHint: true, OpenWorldHint: &no},
 	}, func(ctx context.Context, _ *gmcp.CallToolRequest, in quizIDIn) (*gmcp.CallToolResult, any, error) {

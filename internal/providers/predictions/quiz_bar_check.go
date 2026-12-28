@@ -51,6 +51,9 @@ func (q QuizQuestion) CheckQuizBars(ctx context.Context, lookup func(context.Con
 			if err != nil {
 				return err
 			}
+			if IsQuizStock(q.Symbol) && a.PriceHigh != "" && !quizPriceInRange(a.PriceHigh, b.low, b.high) {
+				return invalid("anchor price_high is outside its bar at %s", a.BarOpenAt.Format(time.RFC3339Nano))
+			}
 			if low == nil || b.low.Cmp(low) < 0 {
 				low = b.low
 			}
