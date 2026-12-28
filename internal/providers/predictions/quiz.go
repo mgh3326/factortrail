@@ -331,6 +331,7 @@ type QuizQuestion struct {
 	TF           string
 	CutoffAt     time.Time
 	OutcomeUntil time.Time
+	AnswerUntil  *time.Time
 	Mode         string
 	Prompt       string
 	SourceRef    string
@@ -366,6 +367,18 @@ func (q QuizQuestion) Normalized() (QuizQuestion, error) {
 	}
 	if q.OutcomeUntil.Before(q.CutoffAt) {
 		return q, invalid("outcome_until must not be before cutoff_at")
+	}
+	if q.AnswerUntil != nil {
+		until := q.AnswerUntil.UTC().Truncate(time.Microsecond)
+		switch {
+		case !until.After(q.CutoffAt):
+			return q, invalid("answer_until은 cutoff_at보다 늦어야 합니다.")
+		case until.After(q.OutcomeUntil):
+			return q, invalid("answer_until은 outcome_until을 넘을 수 없습니다.")
+		case !until.After(time.Now()):
+			return q, invalid("answer_until은 저장 시각보다 늦어야 합니다.")
+		}
+		q.AnswerUntil = &until
 	}
 	if strings.TrimSpace(q.Prompt) == "" || len(q.Prompt) > MaxQuizText {
 		return q, invalid("prompt is required, at most %d bytes", MaxQuizText)
@@ -1025,6 +1038,7 @@ type QuizSummary struct {
 	Symbol         string               `json:"symbol"`
 	TF             string               `json:"tf"`
 	CutoffAt       time.Time            `json:"cutoff_at"`
+	AnswerUntil    *time.Time           `json:"answer_until,omitempty"`
 	Mode           string               `json:"mode"`
 	Prompt         string               `json:"prompt"`
 	RoundKey       *string              `json:"round_key,omitempty"`
@@ -1081,6 +1095,7 @@ type QuizQuestionRow struct {
 	TF           string
 	CutoffAt     time.Time
 	OutcomeUntil time.Time
+	AnswerUntil  *time.Time
 	Mode         string
 	Prompt       string
 	SourceRef    *string
@@ -1115,7 +1130,14 @@ type QuizAnswerRow struct {
 	Answer     json.RawMessage `json:"answer"`
 	Rationale  *string         `json:"rationale"`
 	// AfterReveal marks an answer made after the reveal: kept, never scored.
-	AfterReveal bool `json:"after_reveal"`
+	AfterReveal bool  `json:"after_reveal"`
+	Late        *bool `json:"late,omitempty"`
+}
+
+func (a *QuizAnswerRow) markDeadline(until *time.Time) {
+	if until != nil {
+		a.Late = new(a.CreatedAt.After(*until))
+	}
 }
 
 // QuizGradeRow is a stored grade.
@@ -1182,6 +1204,7 @@ type QuizView struct {
 	TF           string            `json:"tf"`
 	CutoffAt     time.Time         `json:"cutoff_at"`
 	OutcomeUntil time.Time         `json:"outcome_until"`
+	AnswerUntil  *time.Time        `json:"answer_until,omitempty"`
 	Mode         string            `json:"mode"`
 	Prompt       string            `json:"prompt"`
 	RoundKey     *string           `json:"round_key,omitempty"`
@@ -1234,7 +1257,7 @@ func (d QuizDetail) View() QuizView {
 	q := d.Question
 	view := QuizView{
 		ID: q.ID, CreatedAt: q.CreatedAt, Symbol: q.Symbol, TF: q.TF,
-		CutoffAt: q.CutoffAt, OutcomeUntil: q.OutcomeUntil, Mode: q.Mode, Prompt: q.Prompt,
+		CutoffAt: q.CutoffAt, AnswerUntil: q.AnswerUntil, OutcomeUntil: q.OutcomeUntil, Mode: q.Mode, Prompt: q.Prompt,
 		Archive: d.Archive, Status: d.Status(), RevealedAt: d.RevealedAt, Items: []QuizItemView{},
 	}
 	view.SealedWindow = q.SealedWindow
@@ -1258,6 +1281,7 @@ func (d QuizDetail) View() QuizView {
 			if answer.ItemSeq != item.Seq {
 				continue
 			}
+			answer.markDeadline(q.AnswerUntil)
 			av := QuizAnswerView{QuizAnswerRow: answer}
 			if revealed {
 				av.Result = ResultUngraded

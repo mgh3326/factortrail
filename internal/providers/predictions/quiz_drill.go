@@ -79,7 +79,7 @@ type QuizDrillQuestion struct {
 	Symbol, TF      string
 	Step            string
 	// Items and AnsweredItems count the items, and LastAnsweredAt is the newest
-	// answer among them, all from answers made before the reveal. Answered
+	// answer among them, all from scored answers. Answered
 	// means every item has one.
 	Items, AnsweredItems int
 	LastAnsweredAt       *time.Time
@@ -106,11 +106,7 @@ const listQuizDrillSQL = `
 	JOIN factortrail.quiz_items i ON i.question_id = q.id
 	LEFT JOIN factortrail.quiz_reveals r ON r.question_id = q.id
 	LEFT JOIN LATERAL (
-		SELECT a.id, a.created_at
-		FROM factortrail.quiz_answers a
-		WHERE a.question_id = q.id AND a.item_seq = i.seq
-		  AND (r.created_at IS NULL OR a.created_at <= r.created_at)
-		ORDER BY a.created_at DESC, a.id DESC LIMIT 1
+		` + quizScoredAnswerSQL + `
 	) a ON true
 	LEFT JOIN LATERAL (
 		SELECT g.result FROM factortrail.quiz_grades g

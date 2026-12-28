@@ -8,18 +8,27 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func quizQuestionInsert(q QuizQuestion) (string, []any) {
 	const columns = "author, symbol, tf, cutoff_at, outcome_until, mode, prompt, source_ref, round_key, request_id"
 	const values = "$1::text, $2::text, $3::text, $4::timestamptz, $5::timestamptz, $6::text, $7::text, $8::text, $9::text, $10::bigint"
-	const prefix = "INSERT INTO factortrail.quiz_questions (" + columns
+	prefix := "INSERT INTO factortrail.quiz_questions (" + columns
+	params := values
 	const returning = ") RETURNING id, created_at"
 	args := []any{q.Author, q.Symbol, q.TF, q.CutoffAt, q.OutcomeUntil, q.Mode, q.Prompt, nullable(q.SourceRef), nullable(q.RoundKey), q.RequestID}
 	if q.DrillStep != "" {
-		return prefix + ", drill_step) VALUES (" + values + ", $11::text" + returning, append(args, q.DrillStep)
+		prefix += ", drill_step"
+		params += ", $11::text"
+		args = append(args, q.DrillStep)
 	}
-	return prefix + ") VALUES (" + values + returning, args
+	if q.AnswerUntil != nil {
+		prefix += ", answer_until"
+		args = append(args, *q.AnswerUntil)
+		params += ", $" + strconv.Itoa(len(args)) + "::timestamptz"
+	}
+	return prefix + ") VALUES (" + params + returning, args
 }
 
 // Store the public focus alongside the evidence in the existing JSON column.
@@ -85,7 +94,14 @@ func (s *Store) SaveQuizQuestion(ctx context.Context, q QuizQuestion) (QuizDetai
 	var createdAt time.Time
 	insert, args := quizQuestionInsert(q)
 	if err := tx.QueryRow(writeCtx, insert, args...).Scan(&id, &createdAt); err != nil {
+		var pgErr *pgconn.PgError
+		if q.AnswerUntil != nil && errors.As(err, &pgErr) && pgErr.Code == "42703" {
+			return QuizDetail{}, invalid("answer_until을 저장하려면 마이그레이션 0043을 먼저 적용하세요.")
+		}
 		return QuizDetail{}, mapError(err)
+	}
+	if q.AnswerUntil != nil && !q.AnswerUntil.After(createdAt) {
+		return QuizDetail{}, invalid("answer_until은 저장 시각보다 늦어야 합니다.")
 	}
 	if q.RequestID != nil {
 		if err := request.accepts(q, createdAt); err != nil {
@@ -126,8 +142,11 @@ const quizAuthorCorrectionJoin = `LEFT JOIN LATERAL (
 		SELECT k.author FROM factortrail.quiz_author_corrections k
 		WHERE k.question_id = q.id ORDER BY k.created_at DESC, k.id DESC LIMIT 1) c ON true`
 
+// JSON lookup also works before migration 0043.
+const quizDeadlineSQL = `(to_jsonb(q)->>'answer_until')::timestamptz`
+
 const quizQuestionSQL = `SELECT q.id, q.created_at, COALESCE(c.author, q.author), q.author, q.symbol, q.tf,
-		q.cutoff_at, q.outcome_until, q.mode, q.prompt, q.source_ref, q.round_key, q.request_id, r.created_at, r.first_hits::text, archive.reason, archive.replaced_by
+		q.cutoff_at, q.outcome_until, ` + quizDeadlineSQL + `, q.mode, q.prompt, q.source_ref, q.round_key, q.request_id, r.created_at, r.first_hits::text, archive.reason, archive.replaced_by
 	FROM factortrail.quiz_questions q
 	LEFT JOIN factortrail.quiz_reveals r ON r.question_id = q.id
 	` + quizAuthorCorrectionJoin + quizArchiveJoin + `
@@ -171,7 +190,7 @@ func quizDetailIn(ctx context.Context, tx pgx.Tx, id int64) (QuizDetail, error) 
 	var firstHits, archiveReason *string
 	var replacedBy *int64
 	err = tx.QueryRow(ctx, quizQuestionSQL, id).Scan(&q.ID, &q.CreatedAt, &q.Author, &q.StoredAuthor, &q.Symbol, &q.TF,
-		&q.CutoffAt, &q.OutcomeUntil, &q.Mode, &q.Prompt, &q.SourceRef, &q.RoundKey, &q.RequestID, &d.RevealedAt, &firstHits, &archiveReason, &replacedBy)
+		&q.CutoffAt, &q.OutcomeUntil, &q.AnswerUntil, &q.Mode, &q.Prompt, &q.SourceRef, &q.RoundKey, &q.RequestID, &d.RevealedAt, &firstHits, &archiveReason, &replacedBy)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return QuizDetail{}, ErrQuizNotFound
 	}
@@ -233,6 +252,7 @@ func quizDetailIn(ctx context.Context, tx pgx.Tx, id int64) (QuizDetail, error) 
 		return QuizDetail{}, mapError(err)
 	}
 	for i := range d.Answers {
+		d.Answers[i].markDeadline(q.AnswerUntil)
 		d.Answers[i].AfterReveal = d.RevealedAt != nil && d.Answers[i].CreatedAt.After(*d.RevealedAt)
 	}
 
@@ -258,8 +278,10 @@ func (s *Store) InsertQuizAnswer(ctx context.Context, a QuizAnswer) (QuizAnswerR
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
 	var kind, key string
-	err := s.pool.QueryRow(ctx, `SELECT kind, answer_key::text FROM factortrail.quiz_items
-		WHERE question_id = $1::bigint AND seq = $2::integer`, a.QuestionID, a.ItemSeq).Scan(&kind, &key)
+	var until *time.Time
+	err := s.pool.QueryRow(ctx, `SELECT i.kind, i.answer_key::text, `+quizDeadlineSQL+`
+		FROM factortrail.quiz_items i JOIN factortrail.quiz_questions q ON q.id = i.question_id
+		WHERE i.question_id = $1::bigint AND i.seq = $2::integer`, a.QuestionID, a.ItemSeq).Scan(&kind, &key, &until)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return QuizAnswerRow{}, ErrQuizNotFound
 	}
@@ -278,6 +300,7 @@ func (s *Store) InsertQuizAnswer(ctx context.Context, a QuizAnswer) (QuizAnswerR
 	if err != nil {
 		return QuizAnswerRow{}, mapError(err)
 	}
+	row.markDeadline(until)
 	// A second statement: the insert's own snapshot may predate a reveal it
 	// waited for. Both times are stamped under the same lock.
 	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM factortrail.quiz_reveals
@@ -420,7 +443,17 @@ func (s *Store) InsertQuizGrade(ctx context.Context, g QuizGrade) (QuizGradeRow,
 	return row, nil
 }
 
-const listQuizSQL = `SELECT q.id, q.created_at, COALESCE(c.author, q.author), q.author, q.symbol, q.tf, q.cutoff_at, q.mode,
+// quizScoredAnswerSQL selects one scored answer per item, using question q,
+// item i and reveal r. Progress on the to-do list includes practice as well.
+const quizScoredAnswerSQL = `SELECT a.id, a.created_at
+		FROM factortrail.quiz_answers a
+		WHERE a.question_id = q.id AND a.item_seq = i.seq
+		  AND (r.created_at IS NULL OR a.created_at <= r.created_at)
+		  AND a.answered_by IN ('operator','claude_for_operator')
+		  AND (` + quizDeadlineSQL + ` IS NULL OR a.created_at <= ` + quizDeadlineSQL + `)
+		ORDER BY a.created_at DESC, a.id DESC LIMIT 1`
+
+const listQuizSQL = `SELECT q.id, q.created_at, COALESCE(c.author, q.author), q.author, q.symbol, q.tf, q.cutoff_at, ` + quizDeadlineSQL + `, q.mode,
 		q.prompt, q.round_key,
 		(SELECT count(*) FROM factortrail.quiz_items i WHERE i.question_id = q.id),
 		(SELECT count(DISTINCT a.item_seq) FROM factortrail.quiz_answers a
@@ -491,7 +524,7 @@ func (s *Store) listQuizQuestions(ctx context.Context, f QuizFilter, blind, boar
 		var levels []byte
 		var archiveReason *string
 		var replacedBy *int64
-		err = r.Scan(&q.ID, &q.CreatedAt, &q.Author, &q.StoredAuthor, &q.Symbol, &q.TF, &q.CutoffAt, &q.Mode, &q.Prompt,
+		err = r.Scan(&q.ID, &q.CreatedAt, &q.Author, &q.StoredAuthor, &q.Symbol, &q.TF, &q.CutoffAt, &q.AnswerUntil, &q.Mode, &q.Prompt,
 			&q.RoundKey, &q.ItemCount, &q.AnsweredItems, &q.RevealedAt, &archiveReason, &replacedBy, &q.LastAnsweredAt, &levels)
 		q.Archive = quizArchiveState(archiveReason, replacedBy)
 		if err == nil {

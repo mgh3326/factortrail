@@ -478,3 +478,32 @@ func TestQuizAuthorCorrectionMigration(t *testing.T) {
 		t.Fatalf("0027 down migration = %q, %v", down, err)
 	}
 }
+
+func TestQuizDeadlineMigrationEmbedded(t *testing.T) {
+	for path, checks := range map[string][]string{
+		"0043_quiz_answer_until.sql":      {"ADD COLUMN answer_until timestamptz,", "CHECK (answer_until > cutoff_at)", "CHECK (outcome_until IS NULL OR answer_until <= outcome_until)"},
+		"down/0043_quiz_answer_until.sql": {"ACCESS EXCLUSIVE", "WHERE answer_until IS NOT NULL", "RAISE EXCEPTION", "DROP COLUMN answer_until"},
+	} {
+		script, err := migrationFiles.ReadFile("migrations/" + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, check := range checks {
+			if !strings.Contains(string(script), check) {
+				t.Errorf("%s lacks %s", path, check)
+			}
+		}
+	}
+	for _, step := range []string{"", QuizDrillStop} {
+		q := QuizQuestion{DrillStep: step}
+		sql, args := quizQuestionInsert(q)
+		if strings.Contains(sql, "answer_until") {
+			t.Fatal(sql)
+		}
+		q.AnswerUntil = new(time.Now())
+		with, values := quizQuestionInsert(q)
+		if !strings.Contains(with, "answer_until") || len(values) != len(args)+1 || values[len(args)] != *q.AnswerUntil {
+			t.Fatal(with)
+		}
+	}
+}
