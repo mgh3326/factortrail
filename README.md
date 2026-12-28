@@ -23,6 +23,8 @@ Logs are JSON on standard output. Optional Prometheus metrics (`FACTORTRAIL_METR
 
 ## Chart predictions
 
+`chart_prediction_record`와 `chart_prediction_scores`는 UPBIT·BINANCE 외에 `KRX:005930`, `KRX:0167A0`, `NASDAQ:NVDA`, `NYSE:KO`, `AMEX:SPY` 같은 주식 일봉도 지원합니다. 주식은 `tf=1d`와 거래일의 UTC 자정(예: `2026-12-29T00:00:00Z`)을 사용합니다. 라이브 예측은 정규장 마감 전에 기록해야 합니다. 국내 일봉은 한국 시각 20시부터, 미국 일봉은 정규장 마감부터 저장된 봉으로 채점합니다.
+
 `factortrail migrate` builds the Factortrail-owned `factortrail` schema, and `FACTORTRAIL_PREDICTIONS_POSTGRES_DSN` turns on the `chart_prediction_record`, `chart_prediction_list`, `chart_prediction_scores`, `chart_bars_until`, `chart_structure_until` and `chart_annotations` tools on the retro profile and the prediction markers and scoring panel on the board's 1h symbol chart; without it they are not registered and the chart shows no predictions. See [docs/service.md](docs/service.md#chart-predictions). The same DSN turns on the `trade_plan_record`, `trade_plan_list` and `trade_plan_scores` tools and the board's `/plans` page (virtual trade plans scored by author; see [docs/service.md](docs/service.md#trade-plans)). 같은 DSN으로 [Pickle 브래킷 계획·승인과 fillwire 조회 API](docs/bracket-plans.md)를 구성할 수 있습니다.
 
 The same DSN also turns on the `chart_line_save`, `chart_line_list` and `chart_line_retire` tools and the board's click-to-draw lines (horizontal, trend, channel; saved, judged against closed bars, retired) on the upbit and binance charts.
