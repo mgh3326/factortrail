@@ -1234,21 +1234,44 @@ test("a fill that redraws the chart keeps the typed prices and their lines", () 
   for (const label of ["진입 101", "손절 95"]) assert.ok(p.labels().includes(label), label);
 });
 
-function deadlinePage(remaining, delay) {
+function deadlinePage(remaining, delay, clockOffset = 0) {
   const window = {};
   const until = Date.parse('2026-12-31T13:00:00+09:00');
   const node = {dataset: {until, now: until - remaining}};
-  let tick, elapsed = 0;
+  let deviceTime = until - remaining + clockOffset;
+  let activeTime = 0;
+  const timers = new Set();
   const performance = delay == null ? undefined : {
     getEntriesByType: type => type === 'navigation' ? [{responseStart: 500}] : [],
-    now: () => 500 + delay + elapsed,
+    now: () => 500 + delay + activeTime,
   };
-  const document = {readyState: 'complete', querySelectorAll: () => [], getElementById: () => node};
-  runInContext(answerScript, createContext({window, document, performance, Date: class extends Date {static now() {return elapsed;}}, setTimeout: fn => {tick = fn;}}));
-  return {node, until, deadlineText: window.quizAnswer.deadlineText, advance(ms) {
-    elapsed += ms;
-    tick();
-  }};
+  const document = Object.assign(new EventTarget(), {
+    readyState: 'complete', visibilityState: 'visible', querySelectorAll: () => [], getElementById: () => node,
+  });
+  runInContext(answerScript, createContext({
+    window, document, performance,
+    Date: class extends Date {static now() {return deviceTime;}},
+    setTimeout(fn) {
+      const timer = {fn};
+      timers.add(timer);
+      return timer;
+    },
+    clearTimeout: timer => timers.delete(timer),
+  }));
+  return {
+    node, until, deadlineText: window.quizAnswer.deadlineText, timers,
+    advance(ms, activeMs = ms) {
+      deviceTime += ms;
+      activeTime += activeMs;
+      const [timer] = timers;
+      timers.delete(timer);
+      timer.fn();
+    },
+    show(ms) {
+      deviceTime += ms;
+      document.dispatchEvent(new Event('visibilitychange'));
+    },
+  };
 }
 
 test("답 기한은 서버 시각을 따라 한국 시각으로 표시하고 기한이 지나면 연습을 안내한다", () => {
@@ -1271,6 +1294,39 @@ test("응답 시작 후 2초가 지나면 5초 기한까지 3초가 남는다", 
   assert.match(node.textContent, /1분 미만 남음$/);
   advance(2);
   assert.match(node.textContent, /^기한이 지났습니다/);
+});
+
+test("절전 중 performance.now()가 멈춰도 복귀 후 첫 갱신에 기한 경과를 표시한다", () => {
+  const {node, advance} = deadlinePage(120000, 0);
+  assert.match(node.textContent, /2분 남음$/);
+  advance(120001, 0);
+  assert.match(node.textContent, /^기한이 지났습니다/);
+});
+
+test("기기 시계가 한 시간 빨라도 서버 시각에서 남은 시간을 센다", () => {
+  const {node, advance} = deadlinePage(120000, 0, 3600000);
+  assert.match(node.textContent, /2분 남음$/);
+  advance(60000);
+  assert.match(node.textContent, /1분 남음$/);
+});
+
+test("기기 시계가 10분 뒤로 가도 남은 시간이 늘지 않는다", () => {
+  const {node, advance} = deadlinePage(180000, 0);
+  advance(60000);
+  assert.match(node.textContent, /2분 남음$/);
+  advance(-600000, 1000);
+  assert.match(node.textContent, /2분 남음$/);
+  advance(121000);
+  assert.match(node.textContent, /^기한이 지났습니다/);
+});
+
+test("두 번 화면에 돌아와도 즉시 갱신하고 타이머는 하나만 둔다", () => {
+  const {node, show, timers} = deadlinePage(180000, 0);
+  show(60000);
+  assert.match(node.textContent, /2분 남음$/);
+  show(60000);
+  assert.match(node.textContent, /1분 남음$/);
+  assert.equal(timers.size, 1);
 });
 
 test("오늘과 내일은 한국 날짜의 연도까지 비교한다", () => {

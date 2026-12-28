@@ -688,16 +688,26 @@
   const deadline = document.getElementById?.('quiz-deadline');
   if (deadline) {
     const until = Number(deadline.dataset.until);
-    const start = Number(deadline.dataset.now);
+    let lastDeviceTime = Date.now();
     const timing = globalThis.performance;
     const responseStart = timing?.getEntriesByType?.('navigation')[0]?.responseStart;
-    const clock = timing?.now ? () => timing.now() : Date.now;
-    const baseline = responseStart > 0 ? responseStart : clock();
+    const delay = responseStart > 0 && timing.now ? timing.now() - responseStart : 0;
+    let now = Number(deadline.dataset.now) + delay;
+    let timer;
     function tick() {
-      const now = start + (clock() - baseline);
+      // Count sleep time and resume counting immediately after a clock rollback.
+      const deviceTime = Date.now();
+      now += Math.max(0, deviceTime - lastDeviceTime);
+      lastDeviceTime = deviceTime;
       deadline.textContent = deadlineText(until, now);
-      if (now <= until) setTimeout(tick, 1000);
+      if (now <= until) timer = setTimeout(tick, 1000);
     }
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        clearTimeout(timer);
+        tick();
+      }
+    });
     tick();
   }
   window.quizAnswer = { reward, deadlineText };
