@@ -199,9 +199,11 @@
     let running = null;
     let again = false;
     let state = status.dataset.state; // of the latest save, drawn or not
+    let warned = null; // the unstored input holds() has already answered for
 
     const show = (next, text) => {
       state = next;
+      if (next === 'saved') warned = null;
       draw(status, () => {
         status.dataset.state = next;
         status.textContent = text;
@@ -244,7 +246,13 @@
       // flush saves what is not saved yet and waits for it.
       flush: () => (running || fields(form).toString() !== sent ? save() : Promise.resolve()),
       unsaved: () => state === 'failed' || state === 'incomplete',
-      failed: () => state === 'failed',
+      // holds is true once for each input that leaving the page would lose.
+      holds: () => {
+        const input = fields(form).toString();
+        if ((state !== 'failed' && state !== 'incomplete') || input === sent || input === warned) return false;
+        warned = input;
+        return true;
+      },
       limit: (text) => { limit.textContent = text; limit.hidden = false; },
       clearLimit,
     };
@@ -559,17 +567,25 @@
       mark();
     }
 
-    // Leaving by 이전 or 다음 문제 waits for the saves: one queued behind a
-    // running save would go with the page. After a failed save the page stays
-    // once, so its line can be read; the next press leaves.
-    let warned = false;
+    // Leaving by 이전 or 다음 문제 always waits for the saves: one queued behind
+    // a running save would go with the page. Input that is still not stored
+    // holds the page once, on its item; a press with the same input leaves.
+    let leaving = false;
     for (const link of sheet.querySelectorAll('.quiz-set-nav a')) {
       link.addEventListener('click', async (e) => {
-        if (warned || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+        if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
         e.preventDefault();
+        if (leaving) return;
+        leaving = true;
         await Promise.all(controllers.map((c) => c.flush()));
-        warned = controllers.some((c) => c.failed());
-        if (!warned) window.location.assign(link.getAttribute('href'));
+        leaving = false;
+        const at = controllers.findIndex((c) => c.holds());
+        if (at < 0) {
+          window.location.assign(link.getAttribute('href'));
+          return;
+        }
+        open(at);
+        controllers[at].form.querySelector('.quiz-save').scrollIntoView?.({block: 'center'});
       });
     }
 
