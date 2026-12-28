@@ -3,10 +3,12 @@ package tradeplanscore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"testing"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/predictionscore"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
@@ -316,5 +318,51 @@ func TestFixtureReplayOfTwoBTCUSDTDailyPlans(t *testing.T) {
 	gap := Score(context.Background(), reader, plans[:1], now)
 	if gap.Rows[0].State != StateUnknown || gap.Rows[0].Reason != ReasonBarMissing {
 		t.Errorf("with a missing bar: %s (%s), want unknown", gap.Rows[0].State, gap.Rows[0].Reason)
+	}
+}
+
+type planStockSource func(context.Context, chartseries.Request) (chartseries.Result, error)
+
+func (f planStockSource) ReadChart(ctx context.Context, q chartseries.Request) (chartseries.Result, error) {
+	return f(ctx, q)
+}
+
+func TestStockPlanRange(t *testing.T) {
+	p := longPlan("touch", "none", "130")
+	p.Symbol, p.TF = "NASDAQ:MSFT", "1d"
+	p.PublishedAt = time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC)
+	end := p.PublishedAt
+	var rows []chartseries.Row
+	for i := 0; i < 60; i++ {
+		end = chartseries.DailyEndAfter("us", end)
+		rows = append(rows, chartseries.Row{At: chartseries.StockOpen("us", end), Venue: "NASD", Open: "113", High: "115", Low: "105", Close: "112", Volume: "10"})
+	}
+	p.ExpiresAt = end
+	reads := 0
+	source := planStockSource(func(_ context.Context, q chartseries.Request) (chartseries.Result, error) {
+		reads++
+		return chartseries.Result{Bars: chartseries.Daily(q, rows)}, nil
+	})
+	run := func(reader predictionscore.Reader) Scored {
+		return Score(context.Background(), reader, []predictions.PlanRow{p}, end).Rows[0]
+	}
+	reader := predictionscore.Reader{Stored: source}
+	got := run(reader)
+	if reads > 3 || len(got.Bars) != 60 || got.State != StateExpiredOpen || *got.EntryBarOpen != p.PublishedAt || *got.ExitBarOpen != end.Truncate(24*time.Hour) {
+		t.Fatalf("reads %d bars %d score %+v", reads, len(got.Bars), got)
+	}
+	rows[40].High = ""
+	got = run(reader)
+	if !got.Entered || got.Reason != ReasonCoverageUnknown {
+		t.Fatalf("partial %+v", got)
+	}
+	if got = run(predictionscore.Reader{}); got.Reason != ReasonNotConfigured {
+		t.Errorf("nil store %+v", got)
+	}
+	reader.Stored = planStockSource(func(context.Context, chartseries.Request) (chartseries.Result, error) {
+		return chartseries.Result{}, errors.New("failed read")
+	})
+	if got = run(reader); got.Reason != ReasonSourceError {
+		t.Errorf("failed store %+v", got)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/plancontext"
 	"github.com/mgh3326/factortrail/internal/predictionscore"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
@@ -111,7 +112,7 @@ func Score(ctx context.Context, reader predictionscore.BarReader, rows []predict
 		g := groups[key]
 		if g == nil {
 			g = &group{opens: map[time.Time]bool{}}
-			g.symbol, g.err = predictionscore.ParseSymbol(row.Symbol)
+			g.symbol, g.err = predictionscore.ParsePredictionSymbol(row.Symbol)
 			groups[key] = g
 		}
 		for _, o := range Opens(row, now) {
@@ -138,7 +139,15 @@ func Score(ctx context.Context, reader predictionscore.BarReader, rows []predict
 			for end < len(opens) && opens[end].Sub(opens[start]) <= readSpanBars*step {
 				end++
 			}
-			for o, l := range reader.TargetBars(ctx, g.symbol, key[1], opens[start:end]) {
+			read := reader.TargetBars
+			if market, _ := chartseries.StockRoute(g.symbol.Exchange); market != "" {
+				if ranged, ok := reader.(interface {
+					PlanBars(context.Context, predictionscore.Symbol, string, []time.Time) map[time.Time]predictionscore.Lookup
+				}); ok {
+					read = ranged.PlanBars
+				}
+			}
+			for o, l := range read(ctx, g.symbol, key[1], opens[start:end]) {
 				g.found[o] = l
 			}
 			start = end

@@ -340,6 +340,12 @@ func EquityChartDate(market string, at time.Time) int64 {
 	return dayOf(market, at).Unix()
 }
 
+// StockOpen returns the regular session open or zero on a closed date.
+func StockOpen(market string, at time.Time) time.Time {
+	open, _ := regularSessionBounds(market, dayOf(market, at))
+	return open.UTC()
+}
+
 // StockDay bounds a stored daily read by market date. The regular close
 // controls live writes, while the daily end controls scoring. Both closes
 // are zero outside a supported trading session.

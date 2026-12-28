@@ -52,7 +52,7 @@ func ParseSymbol(s string) (Symbol, error) {
 }
 
 // ParsePredictionSymbol also accepts the stored stock symbols for predictions.
-// ParseSymbol stays crypto-only for plans and board lines.
+// ParseSymbol stays crypto-only for board lines.
 func ParsePredictionSymbol(s string) (Symbol, error) {
 	if !predictions.IsQuizStock(s) {
 		return ParseSymbol(s)
@@ -312,4 +312,70 @@ func (r Reader) stockDay(ctx context.Context, ticker, market, venue string, day 
 	}
 	b := bars[0]
 	return Lookup{Bar: Bar{OpenAt: b.At, CloseAt: b.End, Open: b.Open, High: b.High, Low: b.Low, Close: b.Close}}
+}
+
+// dailySource tracks which dates StoredBarsUntil skips so incomplete rows
+// can be distinguished from missing days in a range.
+type dailySource struct {
+	chartseries.Source
+	venue      string
+	incomplete map[time.Time]bool
+}
+
+func (s dailySource) ReadChart(ctx context.Context, q chartseries.Request) (chartseries.Result, error) {
+	result, err := s.Source.ReadChart(ctx, q)
+	for _, b := range result.Bars {
+		if b.Venue == s.venue && b.Segment == "" && !b.Complete {
+			s.incomplete[time.Unix(chartseries.EquityChartDate(q.Market, b.At), 0).UTC()] = true
+		}
+	}
+	return result, err
+}
+
+// PlanBars reads sorted daily stock dates in ranges. Plan keys are chart
+// dates, even when the stored timestamp is the actual session open.
+func (r Reader) PlanBars(ctx context.Context, sym Symbol, tf string, dates []time.Time) map[time.Time]Lookup {
+	market, venue := chartseries.StockRoute(sym.Exchange)
+	out := make(map[time.Time]Lookup, len(dates))
+	if r.Stored == nil || tf != "1d" || market == "" {
+		return fail(out, dates, ErrNotConfigured)
+	}
+	for len(dates) > 0 {
+		n := 1
+		for n < len(dates) && dates[n].Sub(dates[0]) < 350*24*time.Hour {
+			n++
+		}
+		window := dates[:n]
+		dates = dates[n:]
+		from, _, _ := chartseries.StockDay(market, window[0])
+		_, _, end := chartseries.StockDay(market, window[n-1])
+		src := dailySource{r.Stored, venue, map[time.Time]bool{}}
+		count := int(end.Sub(from)/(24*time.Hour)) + 2
+		bars, _, err := chartseries.StoredBarsUntil(ctx, src, chartseries.Request{
+			Market: market, Symbol: sym.Ticker, TF: tf, From: from, Until: end, AsOf: end,
+		}, venue, count)
+		if err != nil {
+			fail(out, window, errRead)
+			continue
+		}
+		fail(out, window, ErrBarMissing)
+		for _, b := range bars {
+			day := time.Unix(chartseries.EquityChartDate(market, b.At), 0).UTC()
+			prior, requested := out[day]
+			if !requested {
+				continue
+			}
+			if prior.Err != ErrBarMissing {
+				out[day] = Lookup{Err: ErrCoverageUnknown}
+				continue
+			}
+			out[day] = Lookup{Bar: Bar{OpenAt: day, CloseAt: b.End, Open: b.Open, High: b.High, Low: b.Low, Close: b.Close}}
+		}
+		for _, day := range window {
+			if src.incomplete[day] {
+				out[day] = Lookup{Err: ErrCoverageUnknown}
+			}
+		}
+	}
+	return out
 }

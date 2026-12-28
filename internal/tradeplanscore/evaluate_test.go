@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"math/big"
 	"strings"
 	"testing"
 	"time"
@@ -349,5 +350,78 @@ func TestReasonsListsEveryReasonConstant(t *testing.T) {
 	}
 	if len(declared) != len(Reasons) {
 		t.Errorf("%d Reason constants, %d in Reasons", len(declared), len(Reasons))
+	}
+}
+
+func TestStockPlanSessions(t *testing.T) {
+	for _, tc := range []struct {
+		from, to string
+		want     []string
+	}{
+		{"2026-11-25T14:31:00Z", "2026-11-27T18:00:00Z", []string{"2026-11-27"}},
+		{"2026-11-27T14:30:00Z", "2026-11-27T17:59:59Z", nil},
+		{"2026-03-06T14:30:00Z", "2026-03-09T20:00:00Z", []string{"2026-03-06", "2026-03-09"}},
+		{"2026-03-09T13:30:01Z", "2026-03-10T20:00:00Z", []string{"2026-03-10"}},
+	} {
+		from, _ := time.Parse(time.RFC3339, tc.from)
+		to, _ := time.Parse(time.RFC3339, tc.to)
+		got := StockSessions("us", from, to)
+		if len(got) != len(tc.want) {
+			t.Errorf("%+v: %v", tc, got)
+			continue
+		}
+		for i, day := range got {
+			if day.Format(time.DateOnly) != tc.want[i] || day != day.UTC().Truncate(24*time.Hour) {
+				t.Errorf("date %s, want %s", day, tc.want[i])
+			}
+		}
+	}
+}
+
+func TestStockPlanReplay(t *testing.T) {
+	p := longPlan(predictions.RuleTouch, predictions.PartialNone, "130")
+	p.Symbol, p.TF = "KRX:005930", "1d"
+	day2 := t0.AddDate(0, 0, 1)
+	p.ExpiresAt = day2.Add(6*time.Hour + 30*time.Minute)
+	end := day2.Add(11 * time.Hour)
+	entry := predictionscore.Lookup{Bar: predictionscore.Bar{High: "115", Low: "105", Close: "112"}}
+	for _, tc := range []struct {
+		name          string
+		now           time.Time
+		second        predictionscore.Lookup
+		state, reason string
+	}{
+		{"before end", end.Add(-time.Second), entry, StateOpen, ReasonPositionOpen},
+		{"stop", end, predictionscore.Lookup{Bar: predictionscore.Bar{High: "115", Low: "89", Close: "92"}}, StateStopped, ReasonStopHit},
+		{"target", end, predictionscore.Lookup{Bar: predictionscore.Bar{High: "131", Low: "111", Close: "130"}}, StateTargetHit, ReasonLastTargetHit},
+		{"mark", end, entry, StateExpiredOpen, ReasonMarkToClose},
+		{"early missing", end, predictionscore.Lookup{Err: predictionscore.ErrBarMissing}, StateOpen, ReasonTargetBarNotStored},
+		{"late missing", end.Add(24 * time.Hour), predictionscore.Lookup{Err: predictionscore.ErrBarMissing}, StateUnknown, ReasonBarMissing},
+		{"partial", end, predictionscore.Lookup{Err: predictionscore.ErrCoverageUnknown}, StateUnknown, ReasonCoverageUnknown},
+		{"failed", end, predictionscore.Lookup{Err: errors.New("read")}, StateUnknown, ReasonSourceError},
+		{"no store", end, predictionscore.Lookup{Err: predictionscore.ErrNotConfigured}, StateUnknown, ReasonNotConfigured},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := Evaluate(p, map[time.Time]predictionscore.Lookup{t0: entry, day2: tc.second}, tc.now)
+			wantState(t, r, tc.state, tc.reason)
+			if !r.Entered || r.EntryBarOpen == nil || !r.EntryBarOpen.Equal(t0) {
+				t.Fatalf("lost entry: %+v", r)
+			}
+			if tc.name == "mark" {
+				wantR(t, r, "0.1000")
+			}
+		})
+	}
+	p.ExpiresAt = t0.Add(7 * time.Hour)
+	wantState(t, Evaluate(p, map[time.Time]predictionscore.Lookup{t0: entry}, t0.Add(10*time.Hour)), StatePending, ReasonWaitingForEntry)
+	wantState(t, Evaluate(p, nil, t0.Add(11*time.Hour)), StatePending, ReasonTargetBarNotStored)
+	p.ExpiresAt = day2.Add(2 * 24 * time.Hour)
+	p.Ladder = []predictions.LadderLevel{{Price: "110", Weight: "0.5"}, {Price: "105", Weight: "0.5"}}
+	p.Partial = predictions.PartialHalf
+	p.Targets = []string{"120", "130"}
+	r := Evaluate(p, map[time.Time]predictionscore.Lookup{t0: entry, day2: {Bar: predictionscore.Bar{High: "125", Low: "111", Close: "120"}}, day2.AddDate(0, 0, 1): {Bar: predictionscore.Bar{High: "122", Low: "105", Close: "110"}}}, p.ExpiresAt)
+	wantState(t, r, StateStopped, ReasonStopToEntry)
+	if r.TargetsHit != 1 || r.FilledWeight.Cmp(big.NewRat(1, 1)) != 0 {
+		t.Fatalf("ladder %+v", r)
 	}
 }

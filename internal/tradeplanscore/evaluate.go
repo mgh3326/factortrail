@@ -59,6 +59,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/predictionscore"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
@@ -87,21 +88,22 @@ const (
 
 // Closed reasons. Every result carries exactly one.
 const (
-	ReasonWaitingForEntry   = "waiting_for_entry"
-	ReasonPositionOpen      = "position_open"
-	ReasonExpiredNoEntry    = "expired_without_entry"
-	ReasonStopBeforeEntry   = "stop_before_entry"
-	ReasonEntryBeyondTarget = "close_beyond_first_target"
-	ReasonNoBarInWindow     = "no_bar_in_window"
-	ReasonStopHit           = "stop_hit"
-	ReasonStopToEntry       = "stop_at_entry_after_first_target"
-	ReasonLastTargetHit     = "last_target_hit"
-	ReasonMarkToClose       = "expired_mark_to_close"
-	ReasonSameBarStopTarget = "same_bar_stop_and_target"
-	ReasonBarMissing        = predictionscore.ReasonBarMissing
-	ReasonCoverageUnknown   = predictionscore.ReasonCoverageUnknown
-	ReasonSourceError       = predictionscore.ReasonSourceError
-	ReasonNotConfigured     = predictionscore.ReasonNotConfigured
+	ReasonWaitingForEntry    = "waiting_for_entry"
+	ReasonPositionOpen       = "position_open"
+	ReasonExpiredNoEntry     = "expired_without_entry"
+	ReasonStopBeforeEntry    = "stop_before_entry"
+	ReasonEntryBeyondTarget  = "close_beyond_first_target"
+	ReasonNoBarInWindow      = "no_bar_in_window"
+	ReasonStopHit            = "stop_hit"
+	ReasonStopToEntry        = "stop_at_entry_after_first_target"
+	ReasonLastTargetHit      = "last_target_hit"
+	ReasonMarkToClose        = "expired_mark_to_close"
+	ReasonSameBarStopTarget  = "same_bar_stop_and_target"
+	ReasonTargetBarNotStored = predictionscore.ReasonTargetBarNotStored
+	ReasonBarMissing         = predictionscore.ReasonBarMissing
+	ReasonCoverageUnknown    = predictionscore.ReasonCoverageUnknown
+	ReasonSourceError        = predictionscore.ReasonSourceError
+	ReasonNotConfigured      = predictionscore.ReasonNotConfigured
 )
 
 // Reasons lists every Reason constant, so a page can prove it words each one.
@@ -109,7 +111,7 @@ var Reasons = []string{
 	ReasonWaitingForEntry, ReasonPositionOpen, ReasonExpiredNoEntry, ReasonStopBeforeEntry,
 	ReasonEntryBeyondTarget, ReasonNoBarInWindow, ReasonStopHit, ReasonStopToEntry, ReasonLastTargetHit,
 	ReasonMarkToClose, ReasonSameBarStopTarget, ReasonBarMissing, ReasonCoverageUnknown,
-	ReasonSourceError, ReasonNotConfigured,
+	ReasonSourceError, ReasonNotConfigured, ReasonTargetBarNotStored,
 }
 
 // Result is the outcome of replaying one plan. Prices are exact decimals as
@@ -151,12 +153,55 @@ type ladderLevel struct {
 	open             time.Time
 }
 
-// Opens returns the open times of the bars a plan is replayed over: every bar
-// of tf that opens at or after published_at and closes by min(expires_at, now).
+const MaxStockSessions = 260
+
+// StockSessions returns market dates at midnight UTC. The regular session
+// must fit the plan, but replay waits for the stored daily bar's end.
+// Include one extra session so the caller can reject an oversized plan.
+func StockSessions(market string, published, expires time.Time) []time.Time {
+	var dates []time.Time
+	end := chartseries.DailyEndAfter(market, published)
+	for !end.IsZero() && len(dates) <= MaxStockSessions {
+		_, closeAt, _ := chartseries.StockDay(market, end)
+		if closeAt.After(expires) {
+			break
+		}
+		if !chartseries.StockOpen(market, end).Before(published) {
+			dates = append(dates, time.Unix(chartseries.EquityChartDate(market, end), 0).UTC())
+		}
+		end = chartseries.DailyEndAfter(market, end)
+	}
+	return dates
+}
+
+// Opens returns closed replay keys: UTC grid opens for crypto and UTC
+// midnight market dates for whole regular stock sessions.
 func Opens(p predictions.PlanRow, now time.Time) []time.Time {
+	window, _ := replayWindow(p, now)
+	return window
+}
+
+// replayWindow also reports whether a qualifying session is still awaiting
+// its daily end (which can be later than the plan's expiry).
+func replayWindow(p predictions.PlanRow, now time.Time) ([]time.Time, bool) {
+	if predictions.IsQuizStock(p.Symbol) {
+		sym, err := predictionscore.ParsePredictionSymbol(p.Symbol)
+		if err != nil || p.TF != "1d" {
+			return nil, false
+		}
+		market, _ := chartseries.StockRoute(sym.Exchange)
+		dates := StockSessions(market, p.PublishedAt, p.ExpiresAt)
+		for i, day := range dates {
+			_, _, end := chartseries.StockDay(market, day)
+			if end.After(now) {
+				return dates[:i], true
+			}
+		}
+		return dates, false
+	}
 	step, ok := predictions.Timeframes[p.TF]
 	if !ok {
-		return nil
+		return nil, false
 	}
 	end := p.ExpiresAt
 	if now.Before(end) {
@@ -167,7 +212,7 @@ func Opens(p predictions.PlanRow, now time.Time) []time.Time {
 	for o := first; !o.Add(step).After(end) && len(out) < predictions.MaxPlanBars; o = o.Add(step) {
 		out = append(out, o)
 	}
-	return out
+	return out, false
 }
 
 // rat parses a decimal; ok is false for anything else.
@@ -325,10 +370,23 @@ func evaluate(p predictions.PlanRow, found map[time.Time]predictionscore.Lookup,
 		return res
 	}
 
-	for _, open := range Opens(p, now) {
+	window, waiting := replayWindow(p, now)
+	for _, open := range window {
 		lookup, ok := found[open]
 		switch {
 		case !ok || lookup.Err == predictionscore.ErrBarMissing:
+			if predictions.IsQuizStock(p.Symbol) {
+				sym, _ := predictionscore.ParsePredictionSymbol(p.Symbol)
+				market, _ := chartseries.StockRoute(sym.Exchange)
+				_, _, end := chartseries.StockDay(market, open)
+				if now.Before(end.Add(24 * time.Hour)) {
+					res.State, res.Reason = StatePending, ReasonTargetBarNotStored
+					if res.Entered {
+						res.State = StateOpen
+					}
+					return res
+				}
+			}
 			return unknown(ReasonBarMissing)
 		case lookup.Err == predictionscore.ErrCoverageUnknown:
 			return unknown(ReasonCoverageUnknown)
@@ -443,15 +501,14 @@ func evaluate(p predictions.PlanRow, found map[time.Time]predictionscore.Lookup,
 		}
 	}
 
-	if !now.Before(p.ExpiresAt) {
-		if len(Opens(p, p.ExpiresAt)) == 0 {
+	if !now.Before(p.ExpiresAt) && !waiting {
+		if len(window) == 0 {
 			// no whole bar fits between publication and expiry: nothing was examined
 			return Result{State: StateUnknown, Reason: ReasonNoBarInWindow}
 		}
 		if !res.Entered {
 			return Result{State: StateNotTriggered, Reason: ReasonExpiredNoEntry}
 		}
-		window := Opens(p, now)
 		res.State, res.Reason = StateExpiredOpen, ReasonMarkToClose
 		res.R = finalR(lastClose)
 		res.ExitPrice = exitText(lastClose)

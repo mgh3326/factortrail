@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/predictionscore"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
 	"github.com/mgh3326/factortrail/internal/tradeplanscore"
@@ -273,4 +274,40 @@ func TestRRListPlansResolveFullQuoteSuffix(t *testing.T) {
 	if strings.Count(table, "9.75609756") != 1 {
 		t.Fatal("only the USDT plan should be sized from a USDT account")
 	}
+}
+
+func TestStockPlansPage(t *testing.T) {
+	day := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct{ symbol, market, venue, currency string }{{"KRX:005930", "kr", "KRX", "KRW"}, {"NYSE:BRK.B", "us", "NYSE", "USD"}} {
+		p := btcPlans()[0]
+		p.Symbol, p.TF, p.PublishedAt, p.ExpiresAt = tc.symbol, "1d", day, day.Add(48*time.Hour)
+		p.EntryLow, p.EntryHigh, p.Stop, p.Targets, p.EntryRule, p.Partial = "100", "110", "90", []string{"130"}, "touch", "none"
+		p.Ladder = nil
+		row, link := planRiskReward(p)
+		if row.Currency != tc.currency || !strings.Contains(link, "market="+tc.market) || !strings.Contains(link, "symbol="+strings.Split(tc.symbol, ":")[1]) || !strings.Contains(link, "tf=1d") {
+			t.Fatalf("%s: %s %s", p.Symbol, row.Currency, link)
+		}
+		reader := predictionscore.Reader{Stored: planDailySource{tc.venue, day}}
+		sc := tradeplanscore.Score(context.Background(), reader, []predictions.PlanRow{p}, p.ExpiresAt).Rows[0]
+		card := planCardOf(sc)
+		c := card.Chart
+		if len(c.Candles) != 2 || len(c.Marks) != 2 || c.Marks[0].Kind != "entry" || c.Marks[0].X != c.Candles[0].WickX || c.Marks[1].X != c.Candles[1].WickX {
+			t.Fatalf("%s: %+v %+v", p.Symbol, c.Marks, c.Candles)
+		}
+		body := request(t, plansHandler(t, &fakePlans{rows: []predictions.PlanRow{p}}, reader), http.MethodGet, "/plans", false, http.StatusOK)
+		requireText(t, body, tc.symbol, "market="+tc.market, "진입 110", "정리 130")
+	}
+}
+
+type planDailySource struct {
+	venue string
+	day   time.Time
+}
+
+func (s planDailySource) ReadChart(_ context.Context, q chartseries.Request) (chartseries.Result, error) {
+	first := chartseries.StockOpen(q.Market, s.day)
+	return chartseries.Result{Bars: chartseries.Daily(q, []chartseries.Row{
+		{At: first, Venue: s.venue, Open: "112", High: "115", Low: "105", Close: "112", Volume: "10"},
+		{At: first.AddDate(0, 0, 1), Venue: s.venue, Open: "112", High: "133", Low: "111", Close: "130", Volume: "10"},
+	})}, nil
 }

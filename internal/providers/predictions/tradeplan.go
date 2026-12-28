@@ -173,7 +173,12 @@ func (p TradePlan) Validate() error {
 	if p.ExpiresAt.Sub(p.PublishedAt) > MaxPlanBars*step {
 		return invalid("a plan spans at most %d bars of its tf", MaxPlanBars)
 	}
-	if FirstBarOpen(p.PublishedAt, step).Add(step).After(p.ExpiresAt) {
+	// The recording tool counts whole stock sessions with the market calendar.
+	if IsQuizStock(p.Symbol) {
+		if p.TF != "1d" {
+			return invalid("stock plans require tf 1d")
+		}
+	} else if FirstBarOpen(p.PublishedAt, step).Add(step).After(p.ExpiresAt) {
 		return invalid("expires_at must leave room for a whole bar of tf after published_at")
 	}
 	if len(p.SourceRef) > MaxSourceRef {

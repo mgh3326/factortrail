@@ -172,11 +172,11 @@ func NewHandler(o Options) (http.Handler, error) {
 		)
 	}
 	if o.TradePlans != nil {
-		builder := plancontext.Builder{Bars: planBars(bars, o.Klines), Context: marketContextOf(o.Latest)}
+		builder := plancontext.Builder{Bars: planBars(bars, o.Klines, o.StoredChart), Context: marketContextOf(o.Latest)}
 		tools = append(tools,
 			tool{"trade_plan_record", func(s *gmcp.Server, _ Retro) { registerTradePlanRecord(s, o.TradePlans, builder) }},
 			tool{"trade_plan_list", func(s *gmcp.Server, _ Retro) { registerTradePlanList(s, o.TradePlans) }},
-			tool{"trade_plan_scores", func(s *gmcp.Server, _ Retro) { registerTradePlanScores(s, o.TradePlans, bars, o.Klines) }},
+			tool{"trade_plan_scores", func(s *gmcp.Server, _ Retro) { registerTradePlanScores(s, o.TradePlans, bars, o.Klines, o.StoredChart) }},
 		)
 	}
 	if o.Positions != nil {
