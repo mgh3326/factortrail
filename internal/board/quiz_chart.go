@@ -500,14 +500,18 @@ func finishQuizChart(view predictions.QuizView, reply quizChartReply, chart *qui
 		if slices.ContainsFunc(chart.Spots, func(spot quizSpot) bool { return spot.T < slots[0].T }) {
 			notes = append(notes, "차트 범위보다 앞선 근거입니다")
 		}
-		from := max(min(before, len(slots)-quizPlanMinWidth), 0)
-		if chart.Market != "" && before < len(slots) {
-			from = before
-		}
-		chart.Plans = quizPlans(view.Items, slots[from].T)
-		for _, form := range quizForms(view) {
-			if form.Kind == predictions.QuizPlan && form.Saved {
-				chart.Mine = append(chart.Mine, quizPlan{Item: form.Seq, Entry: form.Entry, Stop: form.Stop, TP1: form.TP1, TP2: form.TP2})
+		if chart.Market == "" || before < len(slots) {
+			from := max(min(before, len(slots)-quizPlanMinWidth), 0)
+			var mineFrom int64
+			if chart.Market != "" {
+				from = before
+				mineFrom = chart.Cutoff
+			}
+			chart.Plans = quizPlans(view.Items, slots[from].T)
+			for _, form := range quizForms(view) {
+				if form.Kind == predictions.QuizPlan && form.Saved {
+					chart.Mine = append(chart.Mine, quizPlan{Item: form.Seq, From: mineFrom, Entry: form.Entry, Stop: form.Stop, TP1: form.TP1, TP2: form.TP2})
+				}
 			}
 		}
 	}

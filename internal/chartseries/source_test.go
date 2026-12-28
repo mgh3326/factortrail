@@ -23,6 +23,35 @@ func (f storedFunc) ReadChart(ctx context.Context, q Request) (Result, error) {
 	return f(ctx, q)
 }
 
+func TestStoredBarsUntilReadReasons(t *testing.T) {
+	cut := at("2026-12-10T01:00:00Z")
+	q := Request{Market: "kr", TF: "1d", Until: cut}
+	bar := Bar{Row: Row{At: cut.Add(-24 * time.Hour), Venue: "KRX"}, End: cut, Complete: true}
+	for _, reason := range []string{"stored_unavailable", "daily_unavailable"} {
+		t.Run(reason, func(t *testing.T) {
+			reads := 0
+			src := storedFunc(func(context.Context, Request) (Result, error) {
+				reads++
+				if reads == 1 {
+					return Result{Bars: []Bar{bar}}, nil
+				}
+				return Result{Reasons: []string{"revisions_unavailable", reason}}, nil
+			})
+			bars, _, err := StoredBarsUntil(context.Background(), src, q, "KRX", 2)
+			if !errors.Is(err, ErrStoredUnavailable) || len(bars) != 0 || reads != 2 {
+				t.Fatalf("reads=%d bars=%v err=%v", reads, bars, err)
+			}
+		})
+	}
+	src := storedFunc(func(context.Context, Request) (Result, error) {
+		return Result{Bars: []Bar{bar}, Reasons: []string{"revisions_unavailable"}}, nil
+	})
+	bars, _, err := StoredBarsUntil(context.Background(), src, q, "KRX", 1)
+	if err != nil || len(bars) != 1 || !bars[0].At.Equal(bar.At) {
+		t.Fatalf("bars=%v err=%v", bars, err)
+	}
+}
+
 func TestFillwirePreferredWithBoundedWindows(t *testing.T) {
 	start := at("2026-12-10T01:00:00Z")
 	// A BTC market has no direct bars, so its hours still come from minutes.
