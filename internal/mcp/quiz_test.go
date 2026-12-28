@@ -498,13 +498,14 @@ func TestQuizAnswerUntil(t *testing.T) {
 	s := predServer(t, Options{Quiz: store})
 	args := quizSaveArgs()
 	args["mode"] = "live"
-	args["outcome_until"] = "2099-01-02T13:00:00+09:00"
+	args["outcome_until"] = "2099-01-02T04:00:00Z"
 	for _, tc := range []struct{ at, limit string }{
 		{"2026-02-28T00:00:00Z", "cutoff_at"},
 		{"2026-03-01T00:00:00Z", "cutoff_at"},
 		{"2026-03-02T00:00:00Z", "저장 시각"},
 		{"2099-01-02T13:00:01+09:00", "outcome_until"},
 		{"2099-01-02T13:00:00", "answer_until"},
+		{"2099-01-02T04:00:00.0000009Z", "outcome_until"},
 	} {
 		args["answer_until"] = tc.at
 		got := s.call(t, "quiz_question_save", args)

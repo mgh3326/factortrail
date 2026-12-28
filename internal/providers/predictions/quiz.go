@@ -369,12 +369,13 @@ func (q QuizQuestion) Normalized() (QuizQuestion, error) {
 		return q, invalid("outcome_until must not be before cutoff_at")
 	}
 	if q.AnswerUntil != nil {
+		if q.AnswerUntil.After(q.OutcomeUntil) {
+			return q, invalid("answer_until은 outcome_until을 넘을 수 없습니다.")
+		}
 		until := q.AnswerUntil.UTC().Truncate(time.Microsecond)
 		switch {
 		case !until.After(q.CutoffAt):
 			return q, invalid("answer_until은 cutoff_at보다 늦어야 합니다.")
-		case until.After(q.OutcomeUntil):
-			return q, invalid("answer_until은 outcome_until을 넘을 수 없습니다.")
 		case !until.After(time.Now()):
 			return q, invalid("answer_until은 저장 시각보다 늦어야 합니다.")
 		}
