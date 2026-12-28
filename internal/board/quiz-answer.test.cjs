@@ -1234,20 +1234,51 @@ test("a fill that redraws the chart keeps the typed prices and their lines", () 
   for (const label of ["진입 101", "손절 95"]) assert.ok(p.labels().includes(label), label);
 });
 
-test("답 기한은 서버 시각을 따라 한국 시각으로 표시하고 기한이 지나면 연습을 안내한다", () => {
+function deadlinePage(remaining, delay) {
   const window = {};
   const until = Date.parse('2026-12-31T13:00:00+09:00');
-  const node = {dataset: {until, now: until - 7800000}};
+  const node = {dataset: {until, now: until - remaining}};
   let tick, elapsed = 0;
+  const performance = delay == null ? undefined : {
+    getEntriesByType: type => type === 'navigation' ? [{responseStart: 500}] : [],
+    now: () => 500 + delay + elapsed,
+  };
   const document = {readyState: 'complete', querySelectorAll: () => [], getElementById: () => node};
-  runInContext(answerScript, createContext({window, document, Date: class extends Date {static now() {return elapsed;}}, setTimeout: fn => {tick = fn;}}));
+  runInContext(answerScript, createContext({window, document, performance, Date: class extends Date {static now() {return elapsed;}}, setTimeout: fn => {tick = fn;}}));
+  return {node, until, deadlineText: window.quizAnswer.deadlineText, advance(ms) {
+    elapsed += ms;
+    tick();
+  }};
+}
+
+test("답 기한은 서버 시각을 따라 한국 시각으로 표시하고 기한이 지나면 연습을 안내한다", () => {
+  const {node, advance} = deadlinePage(7800000);
   assert.equal(node.textContent, '오늘 13:00까지 · 2시간 10분 남음');
-  elapsed = 7800000 - 59999;
-  tick();
+  advance(7800000 - 59999);
   assert.equal(node.textContent, '오늘 13:00까지 · 1분 미만 남음');
-  elapsed = 7800001;
-  tick();
+  advance(60000);
   assert.equal(node.textContent, '기한이 지났습니다. 지금 답하면 연습으로 저장되고 성적에는 들어가지 않습니다.');
-  assert.equal(window.quizAnswer.deadlineText(until+86400000, until), '내일 13:00까지 · 24시간 남음');
-  assert.equal(window.quizAnswer.deadlineText(until+172800000, until), '1/2 13:00까지 · 48시간 남음');
+});
+
+test("응답 시작 후 10초가 지나면 5초 기한은 처음부터 지났다", () => {
+  assert.match(deadlinePage(5000, 10000).node.textContent, /^기한이 지났습니다/);
+});
+
+test("응답 시작 후 2초가 지나면 5초 기한까지 3초가 남는다", () => {
+  const {node, advance} = deadlinePage(5000, 2000);
+  assert.match(node.textContent, /1분 미만 남음$/);
+  advance(2999);
+  assert.match(node.textContent, /1분 미만 남음$/);
+  advance(2);
+  assert.match(node.textContent, /^기한이 지났습니다/);
+});
+
+test("오늘과 내일은 한국 날짜의 연도까지 비교한다", () => {
+  const {deadlineText, until} = deadlinePage(5000);
+  const now = Date.parse('2026-12-30T23:00:00Z');
+  assert.equal(deadlineText(until, now), '오늘 13:00까지 · 5시간 남음');
+  assert.equal(deadlineText(until + 86400000, now), '내일 13:00까지 · 29시간 남음');
+  assert.equal(deadlineText(until + 172800000, until), '1/2 13:00까지 · 48시간 남음');
+  assert.match(deadlineText(Date.parse('2027-12-31T13:00:00+09:00'), now), /^12\/31 /);
+  assert.match(deadlineText(Date.parse('2028-01-01T13:00:00+09:00'), now), /^1\/1 /);
 });
