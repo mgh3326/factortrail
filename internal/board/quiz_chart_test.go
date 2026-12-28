@@ -1333,10 +1333,17 @@ func TestQuizStockDailyChart(t *testing.T) {
 			if len(pre.Bars) != 1 || pre.Bars[0].T != fri.Unix() || pre.Items[0].Focus != nil || pre.Cutoff != 0 {
 				t.Fatalf("before %+v", pre)
 			}
+			d.Answers = []predictions.QuizAnswerRow{{ID: 1, ItemSeq: 3, Answer: json.RawMessage(`{"entry":"103","stop":"96","tp1":"123"}`)}}
+			pending := server{chart: stock}.quizStockChart(context.Background(), revealed(d).View(), mon)
+			if pending.Chart == nil || len(pending.Chart.Bars) != 1 || len(pending.Chart.Plans) != 0 || len(pending.Chart.Mine) != 0 ||
+				!slices.Contains(pending.Notes, "문제 시점 뒤 저장 봉이 아직 없습니다.") {
+				t.Errorf("pending chart %+v notes %v", pending.Chart, pending.Notes)
+			}
 			post := get(revealed(d), "1")
 			if len(post.Bars) != 2 || post.Bars[0].T != fri.Unix() || post.Bars[1].T != mon.Unix() ||
 				post.Cutoff != mon.Unix() || len(post.Spots) == 0 || post.Spots[0].T != fri.Unix() ||
-				len(post.Plans) != 1 || post.Plans[0].From != mon.Unix() {
+				len(post.Plans) != 1 || post.Plans[0].From != mon.Unix() ||
+				len(post.Mine) != 1 || post.Mine[0].From != mon.Unix() {
 				t.Fatalf("after %+v", post)
 			}
 			if f := post.Items[0].Focus; f == nil || f.First != mon.Unix() || f.Last != mon.Unix() || post.Items[1].Focus != nil {
@@ -1362,6 +1369,9 @@ func TestQuizStockReadNotes(t *testing.T) {
 		{"api only", chartseries.Readers{API: &quizBarSource{}}, quizChartNoSource},
 		{"failed", testChartSource(func(context.Context, chartseries.Request) (chartseries.Result, error) {
 			return chartseries.Result{}, errors.New("read")
+		}), quizChartUnread},
+		{"stored unavailable", testChartSource(func(context.Context, chartseries.Request) (chartseries.Result, error) {
+			return chartseries.Result{Reasons: []string{"stored_unavailable"}}, nil
 		}), quizChartUnread},
 		{"empty", testChartSource(func(context.Context, chartseries.Request) (chartseries.Result, error) {
 			return chartseries.Result{}, nil

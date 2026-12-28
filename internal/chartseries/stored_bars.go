@@ -6,7 +6,10 @@ import (
 	"slices"
 )
 
-var ErrStockTimeframe = errors.New("stock chart timeframes are 1h, 4h and 1d")
+var (
+	ErrStockTimeframe    = errors.New("stock chart timeframes are 1h, 4h and 1d")
+	ErrStoredUnavailable = errors.New("stored bars unavailable")
+)
 
 // StockRoute maps a quiz or chart exchange to its stored market and venue.
 func StockRoute(exchange string) (market, venue string) {
@@ -60,6 +63,9 @@ func StoredBarsUntil(ctx context.Context, stored Source, q Request, venue string
 		result, err := stored.ReadChart(ctx, q)
 		if err != nil {
 			return nil, 0, err
+		}
+		if slices.Contains(result.Reasons, "stored_unavailable") || slices.Contains(result.Reasons, "daily_unavailable") {
+			return nil, 0, ErrStoredUnavailable
 		}
 		before := len(bars)
 		for i := len(result.Bars) - 1; i >= 0 && len(bars) < count; i-- {

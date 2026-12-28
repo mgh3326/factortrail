@@ -17,6 +17,17 @@ func (f storedChartFunc) ReadChart(ctx context.Context, q chartseries.Request) (
 	return f(ctx, q)
 }
 
+func TestChartUntilStoredStockUnavailable(t *testing.T) {
+	stored := storedChartFunc(func(context.Context, chartseries.Request) (chartseries.Result, error) {
+		return chartseries.Result{Reasons: []string{"stored_unavailable"}}, nil
+	})
+	s := predServer(t, Options{Predictions: &memStore{}, StoredChart: stored})
+	got := s.call(t, "chart_bars_until", map[string]any{"symbol": "KRX:005930", "tf": "1d", "cutoff": "2026-11-09T09:00:00Z"})
+	if !got.IsError || !strings.Contains(got.text(), codeUpstream) || !strings.Contains(got.text(), "stored stock bars could not be read") {
+		t.Fatalf("unavailable stock: %s", got.text())
+	}
+}
+
 func TestChartUntilStoredStockBars(t *testing.T) {
 	for _, tc := range []struct {
 		symbol, market, ticker, venue, segment string
