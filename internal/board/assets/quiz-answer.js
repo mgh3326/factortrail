@@ -196,12 +196,15 @@
     const limit = form.querySelector('.quiz-limit');
     let stored = form.dataset.saved !== undefined;
     let sent = fields(form).toString(); // what needs no save
+    let tried = sent; // the input the latest save looked at
     let running = null;
     let again = false;
     let state = status.dataset.state; // of the latest save, drawn or not
+    let warned = null; // the unstored input holds() has already answered for
 
     const show = (next, text) => {
       state = next;
+      if (next === 'saved') warned = null;
       draw(status, () => {
         status.dataset.state = next;
         status.textContent = text;
@@ -218,6 +221,7 @@
       if (running) { again = true; return running; }
       const v = fields(form);
       const body = v.toString();
+      tried = body;
       const lack = missing(form.dataset.kind, v);
       if (lack) {
         show('incomplete', '아직 저장 안 됨 · ' + lack + (stored ? ' (전에 저장한 답은 그대로입니다)' : ''));
@@ -244,6 +248,18 @@
       // flush saves what is not saved yet and waits for it.
       flush: () => (running || fields(form).toString() !== sent ? save() : Promise.resolve()),
       unsaved: () => state === 'failed' || state === 'incomplete',
+      // pending is a save still running, or input no save has looked at.
+      pending: () => {
+        const input = fields(form).toString();
+        return running !== null || (input !== sent && input !== tried);
+      },
+      // holds is true once for each input that leaving the page would lose.
+      holds: () => {
+        const input = fields(form).toString();
+        if ((state !== 'failed' && state !== 'incomplete') || input === sent || input === warned) return false;
+        warned = input;
+        return true;
+      },
       limit: (text) => { limit.textContent = text; limit.hidden = false; },
       clearLimit,
     };
@@ -556,6 +572,30 @@
     else {
       redrawPrices();
       mark();
+    }
+
+    // Leaving by 이전 or 다음 문제 waits for the saves: one queued behind a
+    // running save would go with the page. The page stays usable meanwhile, so
+    // it also waits for what is changed during the wait. Input that is still not
+    // stored holds the page once, on its item; a press with the same input leaves.
+    let leaving = false;
+    for (const link of sheet.querySelectorAll('.quiz-set-nav a')) {
+      link.addEventListener('click', async (e) => {
+        if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+        e.preventDefault();
+        if (leaving) return;
+        leaving = true;
+        do await Promise.all(controllers.map((c) => c.flush()));
+        while (controllers.some((c) => c.pending()));
+        leaving = false;
+        const at = controllers.findIndex((c) => c.holds());
+        if (at < 0) {
+          window.location.assign(link.getAttribute('href'));
+          return;
+        }
+        open(at);
+        controllers[at].form.querySelector('.quiz-save').scrollIntoView?.({block: 'center'});
+      });
     }
 
     // A focus change folds or unfolds at once when no press is under way: by

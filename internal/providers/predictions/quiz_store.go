@@ -508,6 +508,9 @@ func (s *Store) listQuizQuestions(ctx context.Context, f QuizFilter, blind, boar
 		default:
 			q.Status = QuizOpen
 		}
+		if board && q.RoundKey != nil {
+			q.BoardRound = *q.RoundKey
+		}
 		return q.Blind(), err
 	})
 	if err != nil {

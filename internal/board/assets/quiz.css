@@ -184,6 +184,17 @@ body.quiz-page {
 .quiz-page .quiz-save, .quiz-page .quiz-limit { margin-top: 6px; }
 .quiz-page .quiz-save-note { margin: 0; }
 
+/* The links to the neighbours of a set, and the wait for a live outcome. */
+.quiz-set-nav { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 8px; margin: 8px 0; }
+.quiz-page .quiz-set-nav a {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-height: 44px; font-weight: 700;
+  color: var(--ink); text-decoration: none; background: var(--surface); border: 1px solid var(--line2); border-radius: 10px;
+}
+.quiz-set-previous { grid-column: 1; }
+.quiz-set-place { grid-column: 2; font-weight: 700; color: var(--ink2); }
+.quiz-set-next { grid-column: 3; }
+.quiz-page .quiz-pending { margin: 0 0 8px; font-weight: 700; color: var(--warn); }
+
 /* The reveal bar and its sheet. */
 .quiz-bar {
   position: fixed; z-index: 10; inset: auto 0 0; display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -275,7 +286,8 @@ body.quiz-page {
   .quiz-page .quiz-answer label.quiz-option { min-height: 50px; }
   .quiz-page .quiz-answer input:not([type="radio"], [type="checkbox"]) { min-height: 50px; }
   .quiz-bar { position: static; flex-direction: column; align-items: stretch; gap: 6px; padding: 0; background: none; border: 0; }
-  .quiz-page .quiz-bar-text { flex-direction: row; justify-content: space-between; gap: 10px; }
+  .quiz-page .quiz-bar-text { flex-direction: row; flex-wrap: wrap; justify-content: space-between; gap: 0 10px; }
+  .quiz-bar-pending { flex-basis: 100%; }
   .quiz-page .quiz-reveal button { width: 100%; min-height: 50px; }
   .quiz-sheet { width: 480px; margin: auto auto 28px; border-radius: 20px; }
 }

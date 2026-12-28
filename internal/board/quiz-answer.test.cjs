@@ -180,7 +180,7 @@ function stepped(forms, done) {
 // waits for arrive() or lose(). With bottomBar the page has its bottom bar, so it
 // keeps the focused control visible: frame() runs what it scheduled and
 // scrolled lists what it scrolled into view.
-function page(forms, {chart = true, items = [], steps = null, width = 390, revealed = false, manualState = false, bottomBar = false} = {}) {
+function page(forms, {chart = true, items = [], steps = null, width = 390, revealed = false, manualState = false, bottomBar = false, links = false} = {}) {
   const opener = el("button", {type: "submit"});
   const reveal = el("form", {className: "quiz-reveal", attributes: {action: "/quiz/9/reveal"}}, opener);
   const listed = el("span", {});
@@ -194,6 +194,9 @@ function page(forms, {chart = true, items = [], steps = null, width = 390, revea
   const count = el("strong", {className: "quiz-count"});
   const stepping = steps && stepped(forms, steps);
   const sheet = el("section", {className: "quiz-answers"}, ...(stepping ? [stepping.items] : forms), count, reveal, dialog);
+  const next = links ? el("a", {attributes: {href: "/quiz/10"}}) : null;
+  if (next) sheet.append(el("nav", {className: "quiz-set-nav"}, next));
+  const assigned = [];
   const scrolled = [];
   const frames = [];
   const frame = () => { for (const fn of frames.splice(0)) fn(); };
@@ -273,7 +276,7 @@ function page(forms, {chart = true, items = [], steps = null, width = 390, revea
     width: () => 300, height: () => 20, options: () => ({barSpacing: 30}), setVisibleLogicalRange: (value) => { range = value; },
   };
   const LightweightCharts = {createChart: () => ({
-    timeScale: () => timeScale, resize() {},
+    timeScale: () => timeScale, resize() {}, addLineSeries: () => ({setData() {}}),
     addCandlestickSeries: () => ({
       setData() {}, priceToCoordinate: (p) => 400 - 2 * p,
       attachPrimitive: (p) => { primitive = p; p.attached({requestUpdate() {}}); },
@@ -281,7 +284,7 @@ function page(forms, {chart = true, items = [], steps = null, width = 390, revea
   })};
   const context = createContext({
     window: {LightweightCharts, matchMedia: (query) => ({matches: query.startsWith("(max-width") ? width < 600 : width >= 1000}),
-      location: {reload: () => { reloaded++; }},
+      location: {reload: () => { reloaded++; }, assign: (href) => assigned.push(href)},
       addEventListener: (type, fn) => { (onWindow[type] ??= []).push(fn); }},
     document, fetch, URLSearchParams,
     setTimeout: (fn, ms = 0) => { const timer = {fn, ms}; timers.push(timer); return timer; },
@@ -303,7 +306,7 @@ function page(forms, {chart = true, items = [], steps = null, width = 390, revea
     primitive.paneViews()[0].renderer().draw({useMediaCoordinateSpace: (fn) => fn({context: ctx})});
     return written;
   };
-  return {charts, arrive, lose, document, tick, frame, scrolled, blur, posts, reads, reveal, dialog, unanswered, listed, unsaved, readWarning, confirm, cancel, opener, count,
+  return {next, assigned, charts, arrive, lose, document, tick, frame, scrolled, blur, posts, reads, reveal, dialog, unanswered, listed, unsaved, readWarning, confirm, cancel, opener, count,
     stepping, tap, drawn, spots, buttons, markButton, info, values, folded, range: () => range, reloaded: () => reloaded,
     labels: () => { drawn(); return axis.children.map((tag) => tag.textContent + (tag.dataset.edge ? " " + tag.dataset.edge : "")); }};
 
@@ -557,6 +560,101 @@ test("the reveal sheet waits for the saves and says what is not saved", async ()
   assert.equal(failed.unsaved.hidden, false);
   assert.match(failed.unsaved.textContent, /4번/);
   assert.equal(failed.confirm.disabled, false);
+});
+
+test("a set link waits for a queued save, also after an earlier failed one", async () => {
+  const form = yesNo();
+  const {posts, next, assigned} = page([form], {links: true});
+  set(form, "value", "true");
+  await posts[0].fail();
+  assert.ok(next.fire("click").prevented);
+  await settle();
+  await posts[1].fail(); // it is tried once more
+  assert.deepEqual(assigned, []); // the page stays to show the failure
+
+  retry(form).fire("click");
+  await posts[2].answer(ok);
+  set(form, "value", "false");
+  set(form, "value", "true"); // queued behind the running save
+  assert.ok(next.fire("click").prevented);
+  assert.ok(next.fire("click").prevented); // a second press starts nothing
+  await posts[3].answer(ok);
+  assert.deepEqual(assigned, []);
+  assert.equal(sent(posts[4]).value, "true");
+  await posts[4].answer(ok);
+  await settle();
+  assert.deepEqual(assigned, ["/quiz/10"]);
+});
+
+test("a set link waits for what is changed while it waits", async () => {
+  const first = yesNo();
+  const second = itemForm(5, "number", [text("value")]);
+  const {posts, next, assigned} = page([first, second], {links: true});
+  set(first, "value", "true");
+  next.fire("click");
+  set(second, "value", "1");
+  set(second, "value", "2"); // queued behind the second item's running save
+  await posts[0].answer(ok);
+  assert.deepEqual(assigned, []);
+  await posts[1].answer(ok);
+  assert.equal(sent(posts[2]).value, "2");
+  second.querySelector('input[name="value"]').value = "23"; // still being typed: no change event yet
+  await posts[2].answer(ok);
+  assert.deepEqual(assigned, []);
+  assert.equal(sent(posts[3]).value, "23");
+  await posts[3].answer(ok);
+  await settle();
+  assert.deepEqual(assigned, ["/quiz/10"]);
+  assert.equal(posts.length, 4);
+});
+
+test("a set link leaves on the second press while the save keeps failing", async () => {
+  const form = yesNo();
+  const {posts, next, assigned} = page([form], {links: true});
+  set(form, "value", "true");
+  await posts[0].fail();
+  next.fire("click");
+  await settle();
+  await posts[1].fail();
+  assert.deepEqual(assigned, []);
+  next.fire("click");
+  await settle();
+  await posts[2].fail();
+  await settle();
+  assert.deepEqual(assigned, ["/quiz/10"]);
+});
+
+test("a set link stops once for input that is not stored, on its item", async () => {
+  const first = yesNo();
+  const second = plan();
+  const {posts, next, assigned, stepping} = page([first, second], {links: true, steps: []});
+  set(second, "entry", "100"); // no decision yet, on the item that is not shown
+  assert.ok(next.fire("click").prevented);
+  await settle();
+  assert.deepEqual(assigned, []);
+  assert.equal(stepping.slots[1].hidden, false);
+  assert.match(status(second).textContent, /^아직 저장 안 됨/);
+  next.fire("click");
+  await settle();
+  assert.deepEqual(assigned, ["/quiz/10"]);
+
+  set(second, "entry", "101"); // other input is another stop
+  next.fire("click");
+  await settle();
+  assert.equal(assigned.length, 1);
+  set(second, "entry", ""); // back to what was loaded: nothing to lose
+  next.fire("click");
+  await settle();
+  assert.equal(assigned.length, 2);
+  assert.equal(posts.length, 0);
+});
+
+test("a set link leaves an untouched page at once", async () => {
+  const {posts, next, assigned} = page([yesNo(), plan()], {links: true});
+  next.fire("click");
+  await settle();
+  assert.deepEqual(assigned, ["/quiz/10"]);
+  assert.equal(posts.length, 0);
 });
 
 test("an earlier opening of the sheet cannot enable the confirm button over a newer save", async () => {

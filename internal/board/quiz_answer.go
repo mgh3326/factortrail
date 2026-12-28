@@ -134,7 +134,7 @@ func quizForms(items []predictions.QuizItemView) []quizForm {
 			f.FieldText, f.Price = quizText(quizFieldText, item.Ask.Field), a.Price
 			f.IsStop = item.Ask.Field == "stop"
 		case predictions.QuizNumber:
-			f.FieldText, f.Unit = quizText(quizFieldText, item.Ask.Field), item.Ask.Unit
+			f.FieldText, f.Unit = quizAskText(item.Ask.Field), item.Ask.Unit
 			_ = json.Unmarshal(a.Value, &f.Value)
 		case predictions.QuizPlan:
 			f.Entry, f.Stop, f.TP1, f.TP2 = a.Entry, a.Stop, a.TP1, a.TP2
@@ -305,10 +305,8 @@ func (s server) quizAnswer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	item := view.Items[i]
-	answer := predictions.QuizAnswer{QuestionID: view.ID, ItemSeq: seq, AnsweredBy: predictions.AnsweredByOperator}
-	if item.Kind == predictions.QuizIdentify {
-		answer.Rationale = strings.TrimSpace(r.PostForm.Get("rationale"))
-	}
+	answer := predictions.QuizAnswer{QuestionID: view.ID, ItemSeq: seq, AnsweredBy: predictions.AnsweredByOperator,
+		Rationale: strings.TrimSpace(r.PostForm.Get("rationale"))}
 	var err error
 	var row predictions.QuizAnswerRow
 	if answer.Answer, err = quizFormAnswer(item, r.PostForm); err == nil {
@@ -337,6 +335,7 @@ type quizRevealPage struct {
 	Items  []quizForm
 	// Unguessed are the outcome_guess items with no answer, as quiz_reveal warns.
 	Unguessed []int
+	Pending   string // quizPending
 }
 
 // quizRevealConfirm asks before the reveal, showing what is stored so far.
@@ -353,6 +352,7 @@ func (s server) quizRevealConfirm(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Referrer-Policy", "same-origin")
 	s.render(w, r, "quiz-reveal", quizRevealPage{
 		ID: view.ID, Prompt: view.Prompt, Items: quizForms(view.Items), Unguessed: detail.UnguessedOutcomes(),
+		Pending: quizPending(view),
 	}, http.StatusOK)
 }
 

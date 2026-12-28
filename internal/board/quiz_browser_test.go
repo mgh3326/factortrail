@@ -84,6 +84,8 @@ func TestQuizQuestionPageInBrowser(t *testing.T) {
 	t.Run("chart status", func(t *testing.T) { runQuizChartStatusCases(t, chrome) })
 	t.Run("list", func(t *testing.T) { runQuizListBrowserCases(t, chrome) })
 	t.Run("drill", func(t *testing.T) { runQuizDrillBrowserCases(t, chrome) })
+	t.Run("navigation", func(t *testing.T) { runQuizNavigationCases(t, chrome) })
+	t.Run("kinds", func(t *testing.T) { runQuizKindLayoutCases(t, chrome) })
 }
 
 func runQuizChartStatusCases(t *testing.T, chrome string) {
@@ -529,7 +531,7 @@ for (const step of all('.quiz-step')) {
     controls++;
   }
 }
-expect(controls === 11, 'focused ' + controls + ' controls');
+expect(controls === 14, 'focused ' + controls + ' controls');
 document.activeElement.blur();
 
 async function checkCount(n) {

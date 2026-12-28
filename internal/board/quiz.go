@@ -86,6 +86,13 @@ func (s server) quizDetail(w http.ResponseWriter, r *http.Request) {
 		page.Forms = quizForms(view.Items)
 		page.PriceUnit = quizPriceUnit(view.Symbol)
 		page.Sheet = quizSteps(page.Forms)
+		page.Pending = quizPending(view)
+		// Without the list the page is shown with no set links.
+		if key := detail.Question.RoundKey; view.Archive == nil && key != nil && *key != "" {
+			if questions, err := s.quiz.ListQuizBoardQuestions(r.Context()); err == nil {
+				page.Set = quizSetNavOf(questions, view.ID)
+			}
+		}
 	}
 	s.render(w, r, "quiz-detail", page, http.StatusOK)
 }
@@ -178,6 +185,17 @@ type quizPage struct {
 	Summary          string         // after the reveal: the grade counts
 	Forms            []quizForm     // before the reveal
 	Sheet            quizSheetState // before the reveal
+	Set              quizSetNav     // before the reveal
+	Pending          string         // before the reveal: quizPending
+}
+
+// quizPending is the KST time after which a live question is graded, while its
+// outcome is not yet known; "" otherwise.
+func quizPending(view predictions.QuizView) string {
+	if view.Mode != predictions.QuizLive || !view.OutcomeUntil.After(nowFunc()) {
+		return ""
+	}
+	return quizBarTime(view.OutcomeUntil)
 }
 
 func (s server) quizRate(w http.ResponseWriter, r *http.Request) {

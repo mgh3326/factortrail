@@ -790,6 +790,7 @@
     // Every listener is bound here, once; a redraw changes only what they read.
     let chart = null;
     let candles = null;
+    let newest = null; // a clear point on the last slot, see draw
     let scale = null;
     let data = null;
     let spots = [];
@@ -941,6 +942,9 @@
         priceFormat: priceFormat(),
         autoscaleInfoProvider: autoscale,
       });
+      newest = chart.addLineSeries({
+        priceScaleId: '', color: 'transparent', lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false,
+      });
       candles.attachPrimitive({
         attached(p) { redraw = p.requestUpdate; },
         detached() { redraw = () => {}; },
@@ -973,6 +977,11 @@
       if (!chart) build();
       else candles.applyOptions({priceFormat: priceFormat()});
       candles.setData(data.bars.map((b) => (b.s === 'ok' ? { time: b.t, open: +b.o, high: +b.h, low: +b.l, close: +b.c } : { time: b.t })));
+      // The library pulls a view set past the last bar with prices back to that
+      // bar. On a first open the newest slots are often still empty, and the
+      // focus window landed months away, where the next redraw kept it (hk
+      // 11287). A point on the last slot lets every slot be viewed.
+      newest.setData(data.bars.slice(-1).map((b) => ({time: b.t, value: 0})));
       focusOn(selectedItem);
       if (tappedBar) tappedBar = data.bars.find((b) => b.t === tappedBar.t) || tappedBar;
       if (range) setRange({from: range.from + shift, to: range.to + shift});
