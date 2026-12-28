@@ -117,7 +117,8 @@ func quizValues(table map[string]string, chosen string, keys ...string) []quizVa
 	return out
 }
 
-func quizForms(items []predictions.QuizItemView) []quizForm {
+func quizForms(view predictions.QuizView) []quizForm {
+	items := view.Items
 	out := make([]quizForm, 0, len(items))
 	for _, item := range items {
 		f := quizForm{Seq: item.Seq, Kind: item.Kind, KindText: quizText(quizKindText, item.Kind),
@@ -130,7 +131,7 @@ func quizForms(items []predictions.QuizItemView) []quizForm {
 			f.Late = answer.Late != nil && *answer.Late
 			if f.Late {
 				if scored, ok := quizScoredAnswer(item); ok {
-					f.Scored = quizAnswerRows(item, scored)
+					f.Scored = quizAnswerRows(view, item, scored)
 				}
 			}
 			if answer.Rationale != nil {
@@ -163,7 +164,7 @@ func quizForms(items []predictions.QuizItemView) []quizForm {
 		case predictions.QuizIdentify:
 			f.Concept = a.Concept
 			for _, anchor := range a.Anchors {
-				f.Bars = append(f.Bars, quizPickedBar{T: anchor.BarOpenAt.Unix(), Time: quizBarTime(anchor.BarOpenAt), Price: anchor.Price})
+				f.Bars = append(f.Bars, quizPickedBar{T: anchor.BarOpenAt.Unix(), Time: quizOpenLabel(view, anchor.BarOpenAt), Price: anchor.Price})
 			}
 		case predictions.QuizFree:
 			f.AnswerText = a.Text
@@ -349,7 +350,7 @@ func (s server) quizAnswer(w http.ResponseWriter, r *http.Request) {
 			message += " · 연습(늦음)"
 			if scored, ok := quizScoredAnswer(item); ok {
 				message += " · 성적에 반영할 답"
-				for _, field := range quizAnswerRows(item, scored) {
+				for _, field := range quizAnswerRows(view, item, scored) {
 					message += " · " + field.Name + " " + field.Value
 				}
 			}
@@ -381,7 +382,7 @@ func (s server) quizRevealConfirm(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Referrer-Policy", "same-origin")
 	s.render(w, r, "quiz-reveal", quizRevealPage{
-		ID: view.ID, Prompt: view.Prompt, Items: quizForms(view.Items), Unguessed: detail.UnguessedOutcomes(),
+		ID: view.ID, Prompt: view.Prompt, Items: quizForms(view), Unguessed: detail.UnguessedOutcomes(),
 		Pending: quizPending(view),
 	}, http.StatusOK)
 }
@@ -441,7 +442,7 @@ func quizGrade(a predictions.QuizAnswerView) *quizGradeView {
 }
 
 // quizAnswerRows reads the operator's answer as Korean lines.
-func quizAnswerRows(item predictions.QuizItemView, answer predictions.QuizAnswerView) []quizRow {
+func quizAnswerRows(view predictions.QuizView, item predictions.QuizItemView, answer predictions.QuizAnswerView) []quizRow {
 	var a quizStoredAnswer
 	if json.Unmarshal(answer.Answer, &a) != nil {
 		return []quizRow{{"답", "저장된 답을 읽을 수 없습니다."}}
@@ -461,7 +462,7 @@ func quizAnswerRows(item predictions.QuizItemView, answer predictions.QuizAnswer
 	case predictions.QuizIdentify:
 		add("개념", quizText(quizConceptText, a.Concept))
 		for i, anchor := range a.Anchors {
-			value := quizBarTime(anchor.BarOpenAt)
+			value := quizOpenLabel(view, anchor.BarOpenAt)
 			if anchor.Price != "" {
 				value += " · " + quizPrice(anchor.Price)
 			}

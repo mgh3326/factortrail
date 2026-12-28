@@ -25,7 +25,7 @@ func StockRoute(exchange string) (market, venue string) {
 // StoredBarsUntil returns up to count complete bars in chronological order.
 // The open must be in [From, Until) and the close at or before AsOf (default Until).
 // The second result counts incomplete bars skipped on the way.
-func StoredBarsUntil(ctx context.Context, read func(context.Context, Request) (Result, error), q Request, venue string, count int) ([]Bar, int, error) {
+func StoredBarsUntil(ctx context.Context, stored Source, q Request, venue string, count int) ([]Bar, int, error) {
 	days := 14 // Bound each intraday read below the reader's minute row cap.
 	segment := ""
 	switch q.TF {
@@ -57,7 +57,7 @@ func StoredBarsUntil(ctx context.Context, read func(context.Context, Request) (R
 			readUntil = cutoff
 		}
 		q.From, q.Until, q.AsOf = from, readUntil, cutoff
-		result, err := read(ctx, q)
+		result, err := stored.ReadChart(ctx, q)
 		if err != nil {
 			return nil, 0, err
 		}

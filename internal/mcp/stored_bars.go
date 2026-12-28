@@ -19,7 +19,7 @@ var (
 	usChartCode     = regexp.MustCompile(`^[A-Z0-9]+(\.[A-Z0-9]+)*$`)
 )
 
-var stockRoute = chartseries.StockRoute
+func stockRoute(exchange string) (string, string) { return chartseries.StockRoute(exchange) }
 
 func parseChartUntilSymbol(value string) (chartSymbol, error) {
 	exchange, ticker, _ := strings.Cut(value, ":")
@@ -45,7 +45,7 @@ func storedBarsUntil(ctx context.Context, stored chartseries.Source, sym chartSy
 	if stored == nil {
 		return nil, 0, toolErr(codeNotConfigured, "the stored stock chart reader is not configured")
 	}
-	storedBars, skipped, err := chartseries.StoredBarsUntil(ctx, stored.ReadChart, chartseries.Request{
+	storedBars, skipped, err := chartseries.StoredBarsUntil(ctx, stored, chartseries.Request{
 		Market: market, Symbol: sym.Ticker, TF: tf, From: since, Until: cutoff,
 	}, venue, count)
 	if err == chartseries.ErrStockTimeframe {

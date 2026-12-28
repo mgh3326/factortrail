@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
 
@@ -94,6 +95,16 @@ func quizUnitValue(value, unit string) string {
 
 func quizBarTime(at time.Time) string { return at.In(kst).Format("2006-01-02 15:04") + " KST" }
 
+// Stock daily opens identify a trading date. Deadlines and cutoffs remain instants.
+func quizOpenLabel(view predictions.QuizView, at time.Time) string {
+	if !quizStockDaily(view) {
+		return quizBarTime(at)
+	}
+	exchange, _, _ := strings.Cut(view.Symbol, ":")
+	market, _ := chartseries.StockRoute(exchange)
+	return time.Unix(chartseries.EquityChartDate(market, at), 0).UTC().Format(time.DateOnly)
+}
+
 // quizFocusText is an item's public time range and reference prices, written on
 // the item so they can be read without a chart.
 func quizFocusText(f *predictions.QuizFocus) string {
@@ -112,16 +123,17 @@ func quizFocusText(f *predictions.QuizFocus) string {
 }
 
 // quizCards is one card per spot, numbered as quizSpots numbers the anchors.
-func quizCards(items []predictions.QuizItemView) []quizCard {
+func quizCards(view predictions.QuizView) []quizCard {
+	items := view.Items
 	var cards []quizCard
 	for _, item := range items {
 		for _, a := range quizAnchors(item.Evidence) {
 			card := quizCard{N: len(cards) + 1, Item: item.Seq, Concept: quizText(quizConceptText, item.Concept), Label: a.Label}
 			var bar []string
 			if card.Label == "" {
-				card.Label = "근거 봉 " + quizBarTime(a.BarOpenAt)
+				card.Label = "근거 봉 " + quizOpenLabel(view, a.BarOpenAt)
 			} else {
-				bar = append(bar, quizBarTime(a.BarOpenAt))
+				bar = append(bar, quizOpenLabel(view, a.BarOpenAt))
 			}
 			if price := a.Price; price != "" {
 				price = quizPrice(price)
@@ -145,11 +157,11 @@ type quizPractice struct {
 func quizKeys(view predictions.QuizView) []quizKeyView {
 	items := view.Items
 	out := make([]quizKeyView, 0, len(items))
-	cards := quizCards(items)
+	cards := quizCards(view)
 	for _, item := range items {
 		v := quizKeyView{Seq: item.Seq, Concept: quizText(quizConceptText, item.Concept), Kind: quizText(quizKindText, item.Kind),
 			Focus: quizFocusText(item.Focus), Question: item.Question, Hints: item.Hints,
-			Rows: quizKeyRows(item, view.Mode), Mark: quizMarkOf(item)}
+			Rows: quizKeyRows(view, item), Mark: quizMarkOf(item)}
 		for _, card := range cards {
 			if card.Item == item.Seq {
 				v.Spots = append(v.Spots, card)
@@ -159,11 +171,11 @@ func quizKeys(view predictions.QuizView) []quizKeyView {
 			v.Explanation = *item.Explanation
 		}
 		if answer, ok := quizScoredAnswer(item); ok {
-			v.Mine, v.Grade = quizAnswerRows(item, answer), quizGrade(answer)
+			v.Mine, v.Grade = quizAnswerRows(view, item, answer), quizGrade(answer)
 		}
 		for _, a := range item.Answers {
 			if !a.AfterReveal && a.Late != nil && *a.Late {
-				v.Practice = append(v.Practice, quizPractice{quizAnswerRows(item, a), quizGrade(a)})
+				v.Practice = append(v.Practice, quizPractice{quizAnswerRows(view, item, a), quizGrade(a)})
 			}
 		}
 		out = append(out, v)
@@ -172,7 +184,8 @@ func quizKeys(view predictions.QuizView) []quizKeyView {
 }
 
 // quizKeyRows reads an item's answer key as Korean lines.
-func quizKeyRows(item predictions.QuizItemView, mode string) []quizRow {
+func quizKeyRows(view predictions.QuizView, item predictions.QuizItemView) []quizRow {
+	mode := view.Mode
 	var rows []quizRow
 	add := func(name, value string) { rows = append(rows, quizRow{name, value}) }
 	switch item.Kind {
@@ -187,7 +200,7 @@ func quizKeyRows(item predictions.QuizItemView, mode string) []quizRow {
 		}
 		add("개념", quizText(quizConceptText, k.Concept))
 		for i, a := range k.Anchors {
-			value := quizBarTime(a.BarOpenAt)
+			value := quizOpenLabel(view, a.BarOpenAt)
 			if a.Price != "" {
 				value += " · " + quizPrice(a.Price)
 			}

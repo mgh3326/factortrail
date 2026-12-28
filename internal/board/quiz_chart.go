@@ -505,7 +505,7 @@ func finishQuizChart(view predictions.QuizView, reply quizChartReply, chart *qui
 			from = before
 		}
 		chart.Plans = quizPlans(view.Items, slots[from].T)
-		for _, form := range quizForms(view.Items) {
+		for _, form := range quizForms(view) {
 			if form.Kind == predictions.QuizPlan && form.Saved {
 				chart.Mine = append(chart.Mine, quizPlan{Item: form.Seq, Entry: form.Entry, Stop: form.Stop, TP1: form.TP1, TP2: form.TP2})
 			}

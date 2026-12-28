@@ -14,7 +14,6 @@
   const COLUMN_GAP = 6; // between two columns of labels at a pane edge
   const CONTEXT = 10; // bars kept beside an item's evidence without a focus range
   const PLAN_MARGIN = 12; // slots kept right of a plan's start, so its box shows
-  const STEPS = {'15m': 900, '1h': 3600, '4h': 14400, '12h': 43200, '1d': 86400}; // seconds a bar
   const FILL_STEP = 5000; // to the next fill after one that gained
   const BACKOFF = [10000, 20000, 40000, 60000]; // and after each one that did not
   const QUIET_ENDS = 2; // answers in a row with no gain and nothing to wait for
@@ -42,11 +41,13 @@
   const TAG = 14; // the height of a layer's tag
   const pad = (n) => String(n).padStart(2, '0');
 
-  function kst(t, tf) {
-    const d = new Date((t + KST) * 1000);
+  // Stored US daily opens carry the trading date in UTC. KRX uses Seoul.
+  function barTime(t, data, zone = false) {
+    const d = new Date((t + (data.market === 'us' ? 0 : KST)) * 1000);
     const md = pad(d.getUTCMonth() + 1) + '-' + pad(d.getUTCDate());
-    if (tf === '1d') return d.getUTCFullYear() + '-' + md;
-    return md + ' ' + pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes());
+    const suffix = zone && !data.market ? ' KST' : '';
+    if (data.tf === '1d') return d.getUTCFullYear() + '-' + md + suffix;
+    return md + ' ' + pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes()) + suffix;
   }
 
   const group = (s) => String(s).replace(/^(-?\d+)/, (n) => n.replace(/\B(?=(\d{3})+(?!\d))/g, ','));
@@ -919,9 +920,9 @@
         handleScale: {axisPressedMouseMove: {price: false, time: true}},
         timeScale: {
           borderColor: c.border, timeVisible: data.tf !== '1d', secondsVisible: false,
-          tickMarkFormatter: (t) => kst(t, data.tf),
+          tickMarkFormatter: (t) => barTime(t, data),
         },
-        localization: { timeFormatter: (t) => kst(t, data.tf) + ' KST' },
+        localization: { timeFormatter: (t) => barTime(t, data, true) },
         // On a phone a vertical swipe stays the page's; a pinch zooms the chart.
         ...(phone ? { handleScroll: { horzTouchDrag: true, vertTouchDrag: false } } : {}),
       });
@@ -965,7 +966,7 @@
       if (data && JSON.stringify(bars) === JSON.stringify(data.bars)) return;
       // Slots are one bar apart, so bars added in front move every index alike.
       const range = data ? unpainted || scale.getVisibleLogicalRange?.() || lastRange : null;
-      const shift = data ? (data.bars[0].t - bars[0].t) / STEPS[data.tf] : 0;
+      const shift = data ? bars.findIndex((bar) => bar.t === data.bars[0].t) : 0;
       data = {...next, bars};
       spots = data.spots || [];
       plans = data.plans || [];
@@ -999,7 +1000,7 @@
       redraw();
     };
     markButton?.addEventListener('click', () => {
-      if (tappedBar) root.onQuizMark?.(tappedBar);
+      if (tappedBar) root.onQuizMark?.(tappedBar, data.market ? barTime(tappedBar.t, data) : undefined);
     });
 
     const buttons = Array.from(root.querySelectorAll('.quiz-focus-item'));
@@ -1076,7 +1077,7 @@
         if (barInfo && barValues) {
           const tappedPrice = candles.coordinateToPrice?.(y);
           const finger = tappedPrice == null ? '' : ' · 위치 ' + group(tappedPrice.toFixed(decimals));
-          barValues.textContent = kst(bar.t, data.tf) + ' KST · 시 ' + group(bar.o) +
+          barValues.textContent = barTime(bar.t, data, true) + ' · 시 ' + group(bar.o) +
             ' · 고 ' + group(bar.h) + ' · 저 ' + group(bar.l) + ' · 종 ' + group(bar.c) + finger;
           barInfo.hidden = false;
         }
@@ -1256,7 +1257,7 @@
       } else {
         chartless = reply;
       }
-      if (!reply.missing) return settle('done');
+      if (data?.market || !reply.missing) return settle('done');
       if (!fill) return refill();
       if (reply.gained || okBars() > before) {
         backoff = idle = quiet = 0;

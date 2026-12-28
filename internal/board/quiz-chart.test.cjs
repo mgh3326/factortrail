@@ -1793,3 +1793,31 @@ test("the layers change neither the view, the digits nor a tap", () => {
   page.press(...CHIPS.map(([name]) => name));
   assert.deepEqual([state(), tapped()], off);
 });
+
+test("stock daily opens stay adjacent across a weekend and drive every overlay", () => {
+  for (const [market, open] of [["kr", "00:00"], ["us", "15:30"]]) {
+    const times = [24, 25, 28, 29].map((day) => Date.parse(`2026-12-${day}T${open}:00Z`) / 1000);
+    const daily = bars(4).map((b, i) => ({...b, t: times[i]}));
+    const monday = times[2];
+    const data = {tf: "1d", market, bars: daily, cutoff_t: monday,
+      items: [{seq: 1, focus: {first: monday, last: monday}}],
+      spots: [{n: 1, item: 1, shape: "bar", t: monday}],
+      plans: [{...revealed.plans[0], item: 1, from_t: monday}]};
+    const page = run(data);
+    const {made} = page;
+    assert.deepEqual(Array.from(made.data, (b) => b.time), times);
+    assert.equal(made.options.timeScale.tickMarkFormatter(times[0]), "2026-12-24");
+    assert.equal(made.options.localization.timeFormatter(times[0]), "2026-12-24");
+    const ops = paint(made);
+    assert.ok(has(ops, "moveTo", 40, 0) && has(ops, "lineTo", 40, 400), "cutoff");
+    assert.equal(rects(ops, RED)[0].args[0], 40, "plan");
+    page.buttons[0].click();
+    assert.ok(has(paint(made), "fillRect", 40, 0, 20, 400), "Monday focus");
+    page.tap(10, 200);
+    assert.match(page.barValues.textContent, /^2026-12-24 ·/);
+    const net = server();
+    run(data, {net});
+    net.last().answer(reply(data, {missing: true, missing_bars: 1}));
+    assert.equal(net.requests.length, 1);
+  }
+});

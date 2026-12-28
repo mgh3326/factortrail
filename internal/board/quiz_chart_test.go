@@ -1303,8 +1303,11 @@ func TestQuizStockDailyChart(t *testing.T) {
 			d.Items[0].Evidence = json.RawMessage(`{"anchors":[{"bar_open_at":"` + fri.Format(time.RFC3339) + `","price":"100"}]}`)
 			d.Items[0].Focus = &predictions.QuizFocus{From: fri.AddDate(0, 0, 1), Until: tue}
 			d.Items[1].Focus = &predictions.QuizFocus{From: fri.AddDate(0, 0, 1), Until: mon}
+			if label := quizOpenLabel(d.View(), fri); label != "2026-12-18" {
+				t.Fatalf("date %s", label)
+			}
 			get := func(detail predictions.QuizDetail, flag string) *quizChart {
-				h, err := New(&fixture{}, WithQuiz(quizPageFixture{detail: detail}), WithChart(stock))
+				h, err := New(&fixture{}, WithQuiz(quizPageFixture{detail: detail}), WithChart(chartseries.Readers{API: &quizBarSource{}, Stored: stock}))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -1320,7 +1323,8 @@ func TestQuizStockDailyChart(t *testing.T) {
 					}
 				}
 				var reply quizChartReply
-				if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &reply) != nil || reply.Chart == nil || reply.Missing || reply.MissingBars != 0 || reply.HasZone || reply.Solvable != nil || reply.Wait || reply.Gained {
+				if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &reply) != nil || reply.Chart == nil || reply.Chart.Market != tc.market ||
+					reply.Missing || reply.MissingBars != 0 || reply.HasZone || reply.Solvable != nil || reply.Wait || reply.Gained {
 					t.Fatalf("response %d %s", w.Code, body)
 				}
 				return reply.Chart
@@ -1330,7 +1334,9 @@ func TestQuizStockDailyChart(t *testing.T) {
 				t.Fatalf("before %+v", pre)
 			}
 			post := get(revealed(d), "1")
-			if len(post.Bars) != 2 || post.Bars[0].T != fri.Unix() || post.Bars[1].T != mon.Unix() || post.Cutoff != mon.Unix() || post.Spots[0].T != fri.Unix() || len(post.Plans) != 1 || post.Plans[0].From != mon.Unix() {
+			if len(post.Bars) != 2 || post.Bars[0].T != fri.Unix() || post.Bars[1].T != mon.Unix() ||
+				post.Cutoff != mon.Unix() || len(post.Spots) == 0 || post.Spots[0].T != fri.Unix() ||
+				len(post.Plans) != 1 || post.Plans[0].From != mon.Unix() {
 				t.Fatalf("after %+v", post)
 			}
 			if f := post.Items[0].Focus; f == nil || f.First != mon.Unix() || f.Last != mon.Unix() || post.Items[1].Focus != nil {

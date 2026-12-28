@@ -17,25 +17,24 @@ func quizStockDaily(view predictions.QuizView) bool {
 
 // A board with only a chart API has no stored stock reader. A standalone
 // source (including a fixture) implements the stored read directly.
-func (s server) quizStockReader() func(context.Context, chartseries.Request) (chartseries.Result, error) {
-	if s.chart == nil {
-		return nil
+func (s server) quizStockReader() chartseries.Source {
+	switch r := s.chart.(type) {
+	case chartseries.Readers:
+		return r.Stored
+	case *chartseries.Readers:
+		if r == nil {
+			return nil
+		}
+		return r.Stored
+	default:
+		return s.chart
 	}
-	stored, direct := historyChartReaders(s.chart)
-	switch s.chart.(type) {
-	case chartseries.Readers, *chartseries.Readers:
-		return stored
-	}
-	if stored != nil {
-		return stored
-	}
-	return direct
 }
 
 func (s server) quizStockChart(ctx context.Context, view predictions.QuizView, now time.Time) quizChartReply {
 	reply := quizChartReply{Revealed: view.RevealedAt != nil, Notes: []string{}}
-	read := s.quizStockReader()
-	if read == nil {
+	stored := s.quizStockReader()
+	if stored == nil {
 		reply.Notes = []string{quizChartNoSource}
 		return reply
 	}
@@ -67,7 +66,7 @@ func (s server) quizStockChart(ctx context.Context, view predictions.QuizView, n
 		if until.Before(q.Until) {
 			q.Until = until
 		}
-		bars, _, err := chartseries.StoredBarsUntil(ctx, read, q, venue, quizMaxHistory+quizMaxAfter)
+		bars, _, err := chartseries.StoredBarsUntil(ctx, stored, q, venue, quizMaxHistory+quizMaxAfter)
 		if err != nil {
 			reply.Notes = []string{quizChartUnread}
 			return reply

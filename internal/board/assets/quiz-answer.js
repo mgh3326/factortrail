@@ -288,7 +288,7 @@
     other.hidden = select.value !== 'other';
   }
 
-  function barRow(bar) {
+  function barRow(bar, labelTime = kst(bar.t)) {
     const li = document.createElement('li');
     li.dataset.t = String(bar.t);
     const input = (type, name, value) => {
@@ -299,11 +299,11 @@
       return el;
     };
     const label = document.createElement('span');
-    label.textContent = kst(bar.t) + ' · 고 ' + bar.h + ' / 저 ' + bar.l;
+    label.textContent = labelTime + ' · 고 ' + bar.h + ' / 저 ' + bar.l;
     const price = input('text', 'bar_price', '');
     price.setAttribute('inputmode', 'decimal');
     price.setAttribute('placeholder', '가격(선택)');
-    price.setAttribute('aria-label', kst(bar.t) + ' 가격');
+    price.setAttribute('aria-label', labelTime + ' 가격');
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.dataset.remove = '';
@@ -436,7 +436,7 @@
     const rowOn = (bar) => rowsOf(active).find((li) => Number(li.dataset.t) === bar.t);
     if (chart) {
       chart.quizBarAction = (bar) => active?.dataset.kind === 'identify' ? (rowOn(bar) ? '표시 뺌' : '이 봉 표시') : '';
-      chart.onQuizMark = (bar) => {
+      chart.onQuizMark = (bar, date) => {
         if (active?.dataset.kind !== 'identify') return;
         const c = controllers.find(({form}) => form === active);
         const row = rowOn(bar);
@@ -445,7 +445,7 @@
         if (row) row.remove();
         else if (rows.length >= MAX_BARS) { c.limit('봉은 ' + MAX_BARS + '개까지 고를 수 있습니다'); return; }
         else {
-          const added = barRow(bar);
+          const added = barRow(bar, date);
           numberRow(list, added);
           list.append(added);
         }

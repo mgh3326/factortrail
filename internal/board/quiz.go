@@ -96,7 +96,7 @@ func (s server) quizDetail(w http.ResponseWriter, r *http.Request) {
 		page.Keys, page.Summary = quizKeys(view), quizSummaryText(view.Items)
 	} else {
 		page.FirstHitAtReveal = detail.Question.QuizFirstHitReadsBars()
-		page.Forms = quizForms(view.Items)
+		page.Forms = quizForms(view)
 		page.PriceUnit = quizPriceUnit(view.Symbol)
 		page.Sheet = quizSteps(page.Forms)
 		page.Pending = quizPending(view)
