@@ -119,7 +119,7 @@ func quizIDProp(desc string) *jsonschema.Schema {
 }
 
 const quizShapes = "answer_key by kind, and the answer the operator gives (prices and r are decimal strings, bar_open_at is RFC3339): " +
-	"identify {concept, anchors:[{bar_open_at, price?}], tolerance_pct?}, concept equal to the item's and anchors on bars that have closed by cutoff_at on all supported exchanges, tolerance_pct a number from above 0 to 5 (default 0.5); answer {concept, anchors} with a rationale. Auto grade: correct when the concept matches and every key anchor has an answer anchor within 2 bars and, when the key anchor has a price, within tolerance_pct of it; partial when only the concept matches; else incorrect. " +
+	"identify {concept, anchors:[{bar_open_at, price?}], tolerance_pct?}, concept equal to the item's and anchors on bars that have closed by cutoff_at on BINANCE and UPBIT, or bars that open before cutoff_at on other exchanges (stocks also require stored close_at <= cutoff_at), tolerance_pct a number from above 0 to 5 (default 0.5); answer {concept, anchors} with a rationale. Auto grade: correct when the concept matches and every key anchor has an answer anchor within 2 bars and, when the key anchor has a price, within tolerance_pct of it; partial when only the concept matches; else incorrect. " +
 	"level {field, price, tolerance_pct?}, field entry, stop, target, invalidation, box_top, box_bottom, neckline, tp1 or tp2, tolerance_pct a number from above 0 to 5 (default 0.5; the legacy string \"0\" is exact); answer {field, price}; correct within tolerance. " +
 	"number {field, value, tolerance_pct?, unit?}, field quantity, notional, exposure_pct, loss_pct, avg_price, planned_loss or r, value a decimal string, tolerance_pct a number from above 0 to 5 (default 0.5), unit an optional one-line label; answer {field, value} with the same field; auto grade correct when the field matches and the value is within tolerance_pct of the key's value, incorrect otherwise. " +
 	"yes_no {value}; answer {value}. " +
@@ -166,7 +166,7 @@ func registerQuizQuestionSave(s *gmcp.Server, store QuizStore, comparison quizCo
 			Description: fmt.Sprintf("1 to %d hints, each 1 to %d characters on one line. Readable before the reveal, so none may state the answer; the page shows them only when the reader asks. Leave the field out for none.", predictions.MaxQuizHints, predictions.MaxQuizItemLine)},
 		"focus": closedObject([]string{"from", "until"}, map[string]*jsonschema.Schema{
 			"from":  rfc3339Prop("Public chart window start (inclusive)."),
-			"until": rfc3339Prop("Public chart window end (exclusive), within bars closed by cutoff_at."),
+			"until": rfc3339Prop("Public chart window end (exclusive), up to cutoff_at for stocks or the last closed bar boundary for crypto."),
 			"reference_prices": {Type: "array", MaxItems: intPtr(predictions.MaxQuizFocusPrices),
 				Items: decimalProp("A positive reference price given to the operator as part of the question.")},
 		}),

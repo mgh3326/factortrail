@@ -358,6 +358,9 @@ func TestQuizStockListAndDetailBeforeReveal(t *testing.T) {
 	f.detail = quizAllKinds()
 	q := &f.detail.Question
 	q.Symbol, q.TF = "NASDAQ:AAPL", "1d"
+	source := "secret-source"
+	q.SourceRef = &source
+	f.detail.Items = f.detail.Items[:1]
 	f.rows = []predictions.QuizSummary{{ID: q.ID, Symbol: q.Symbol, TF: q.TF, Prompt: q.Prompt, ItemCount: len(f.detail.Items)}}
 	src := &quizBlockedBars{}
 	h, err := New(&fixture{}, WithQuiz(f), WithQuizBars(src))
@@ -376,7 +379,10 @@ func TestQuizStockListAndDetailBeforeReveal(t *testing.T) {
 			requireText(t, body, "이 종목은 저장 봉이 없어 차트를 그릴 수 없습니다.")
 			rejectText(t, body, "quiz-chart-canvas")
 		}
-		_, main, _ := strings.Cut(body, "<main>")
+		_, main, found := strings.Cut(body, "<main>")
+		if !found {
+			t.Fatalf("%s has no main content", path)
+		}
 		rejectText(t, main, "secret", "order_block", "111.111", "매수 박스", "answer_key", "anchors", "source_ref")
 	}
 }
