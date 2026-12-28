@@ -103,7 +103,7 @@ type Klines interface {
 // for BINANCE and stored daily bars for stocks. A nil source answers
 // ErrNotConfigured for its exchange.
 //
-// When Chart is set it serves every symbol it routes (UPBIT KRW quotes,
+// For crypto, Chart serves every symbol it routes when set (UPBIT KRW quotes,
 // BINANCE USDT pairs) and AT and Klines are not read at all. A symbol it does
 // not route answers ErrNotConfigured.
 type Reader struct {

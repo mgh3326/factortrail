@@ -13,7 +13,6 @@ import (
 	"math"
 	"math/big"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/chartseries"
@@ -120,6 +119,7 @@ type Report struct {
 func Score(ctx context.Context, reader BarReader, rows []predictions.Row, now time.Time) Report {
 	type group struct {
 		symbol Symbol
+		market string
 		tf     string
 		opens  map[time.Time]bool
 		err    error
@@ -127,21 +127,28 @@ func Score(ctx context.Context, reader BarReader, rows []predictions.Row, now ti
 	groups := map[[2]string]*group{}
 	ends := make([]time.Time, len(rows))
 	for i, row := range rows {
-		ends[i] = targetEnd(row)
-		if closed(ends[i], now) {
-			key := [2]string{row.Symbol, row.TF}
-			g := groups[key]
-			if g == nil {
-				g = &group{tf: row.TF, opens: map[time.Time]bool{}}
-				g.symbol, g.err = ParsePredictionSymbol(row.Symbol)
-				groups[key] = g
+		key := [2]string{row.Symbol, row.TF}
+		g := groups[key]
+		if g == nil {
+			g = &group{tf: row.TF, opens: map[time.Time]bool{}}
+			g.symbol, g.err = ParsePredictionSymbol(row.Symbol)
+			g.market, _ = chartseries.StockRoute(g.symbol.Exchange)
+			groups[key] = g
+		}
+		if g.market != "" {
+			if row.TF == "1d" {
+				_, _, ends[i] = chartseries.StockDay(g.market, row.TargetBarOpenAt)
 			}
+		} else if step, ok := predictions.Timeframes[row.TF]; ok {
+			ends[i] = row.TargetBarOpenAt.Add(step)
+		}
+		if closed(ends[i], now) {
 			g.opens[row.TargetBarOpenAt.UTC()] = true
 		}
 	}
 	found := map[[2]string]map[time.Time]Lookup{}
 	for key, g := range groups {
-		if g.err != nil {
+		if g.err != nil || len(g.opens) == 0 {
 			continue
 		}
 		opens := make([]time.Time, 0, len(g.opens))
@@ -158,15 +165,19 @@ func Score(ctx context.Context, reader BarReader, rows []predictions.Row, now ti
 	report := Report{Rows: make([]Scored, 0, len(rows))}
 	for i, row := range rows {
 		s := Scored{Row: row}
+		key := [2]string{row.Symbol, row.TF}
+		g := groups[key]
 		switch {
+		case g.market != "" && ends[i].IsZero():
+			s.Result, s.Reason = Unknown, ReasonNotConfigured
 		case !closed(ends[i], now):
 			s.Result, s.Reason = Pending, ReasonTargetBarOpen
-		case reader == nil || groups[[2]string{row.Symbol, row.TF}].err != nil:
+		case reader == nil || g.err != nil:
 			s.Result, s.Reason = Unknown, ReasonNotConfigured
 		default:
-			lookup, ok := found[[2]string{row.Symbol, row.TF}][row.TargetBarOpenAt.UTC()]
+			lookup, ok := found[key][row.TargetBarOpenAt.UTC()]
 			s.Result, s.Reason, s.TargetBar = judge(row, lookup, ok)
-			if s.Reason == ReasonBarMissing && predictions.IsQuizStock(row.Symbol) && now.Before(ends[i].Add(24*time.Hour)) {
+			if s.Reason == ReasonBarMissing && g.market != "" && now.Before(ends[i].Add(24*time.Hour)) {
 				s.Result, s.Reason = Pending, ReasonTargetBarNotStored
 			}
 		}
@@ -178,23 +189,6 @@ func Score(ctx context.Context, reader BarReader, rows []predictions.Row, now ti
 
 func closed(end, now time.Time) bool {
 	return !end.IsZero() && !now.Before(end)
-}
-
-func targetEnd(row predictions.Row) time.Time {
-	if predictions.IsQuizStock(row.Symbol) {
-		if row.TF != "1d" {
-			return time.Time{}
-		}
-		exchange, _, _ := strings.Cut(row.Symbol, ":")
-		market, _ := chartseries.StockRoute(exchange)
-		_, _, end := chartseries.StockDay(market, row.TargetBarOpenAt)
-		return end
-	}
-	step, ok := predictions.Timeframes[row.TF]
-	if !ok {
-		return time.Time{}
-	}
-	return row.TargetBarOpenAt.Add(step)
 }
 
 func judge(row predictions.Row, lookup Lookup, found bool) (string, string, *BarValues) {
