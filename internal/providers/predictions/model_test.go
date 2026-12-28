@@ -245,3 +245,39 @@ func TestDoublePracticeMigrationKeepsLegacyTableIsolated(t *testing.T) {
 	}
 	t.Fatal("missing double practice migration")
 }
+
+func TestLiveStockTiming(t *testing.T) {
+	for _, tc := range []struct {
+		symbol, day, closeUTC string
+	}{
+		{"KRX:005930", "2026-12-29", "06:30"},
+		{"KRX:0167A0", "2026-11-19", "07:30"},
+		{"NASDAQ:NVDA", "2026-11-27", "18:00"},
+	} {
+		t.Run(tc.symbol, func(t *testing.T) {
+			p := validBlind()
+			p.Mode, p.Symbol, p.TF, p.CutoffAt = ModeLive, tc.symbol, "1d", time.Time{}
+			p.TargetBarOpenAt, _ = time.Parse(time.DateOnly, tc.day)
+			if err := p.Validate(); err != nil || !p.liveStock() {
+				t.Fatalf("invalid live stock: %v", err)
+			}
+			closeAt, _ := time.Parse(time.RFC3339, tc.day+"T"+tc.closeUTC+":00Z")
+			if err := p.checkStockTiming(closeAt.Add(-time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			var rej *Rejected
+			if err := p.checkStockTiming(closeAt); !errors.As(err, &rej) || rej.Constraint != "chart_predictions_live_timing" {
+				t.Fatalf("at close: %v", err)
+			}
+			p.Mode = ModeBlind
+			if p.liveStock() {
+				t.Fatal("blind stock entered live check")
+			}
+		})
+	}
+	p := validBlind()
+	p.Mode = ModeLive
+	if p.liveStock() {
+		t.Fatal("crypto entered stock timing check")
+	}
+}

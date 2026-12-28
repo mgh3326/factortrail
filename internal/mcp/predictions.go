@@ -107,11 +107,13 @@ type predictionRecordIn struct {
 	Context         json.RawMessage `json:"context,omitempty"`
 }
 
+const predictionSymbols = "UPBIT:<BASE><KRW|BTC|USDT>, BINANCE:<spot symbol>, KRX:<6-character code>, NASDAQ:<symbol>, NYSE:<symbol> or AMEX:<symbol> (e.g. NYSE:BRK.B)."
+
 func registerChartPredictionRecord(s *gmcp.Server, store PredictionStore) {
 	no := false
 	gmcp.AddTool(s, &gmcp.Tool{
 		Name: "chart_prediction_record",
-		Description: "Append one chart prediction and return the stored row. The server clock sets created_at; a live prediction's cutoff_at is that same instant, so omit it. " +
+		Description: "Append one crypto or daily stock prediction (live stocks must precede the regular session close) and return the stored row. The server clock sets created_at; a live prediction's cutoff_at is that same instant, so omit it. " +
 			"A blind prediction (a replay of a past point) needs cutoff_at, the end of the data it saw, at or before target_bar_open_at. " +
 			"level and probability are exact decimal strings. Rows are append-only: this server's database role can neither edit nor delete one.",
 		InputSchema: closedObject(
@@ -119,10 +121,10 @@ func registerChartPredictionRecord(s *gmcp.Server, store PredictionStore) {
 			map[string]*jsonschema.Schema{
 				"mode":               enumProp("live: made before the target bar closes. blind: a replay with a past cutoff.", "live", "blind"),
 				"author":             {Type: "string", MinLength: intPtr(1), MaxLength: intPtr(predictions.MaxAuthor), Description: "Who predicts, for example claude."},
-				"symbol":             strProp("EXCHANGE:TICKER, UPBIT:BTCKRW or BINANCE:BTCUSDT."),
-				"tf":                 enumProp("Bar timeframe.", timeframes...),
+				"symbol":             strProp(predictionSymbols),
+				"tf":                 enumProp("Bar timeframe. Stocks require 1d.", timeframes...),
 				"cutoff_at":          rfc3339Prop("Blind only: the data the predictor saw ends here."),
-				"target_bar_open_at": rfc3339Prop("Open time of the bar predicted, aligned to tf in UTC."),
+				"target_bar_open_at": rfc3339Prop("Open time of the bar predicted, aligned to tf in UTC. For stocks use the trading date at 00:00:00Z."),
 				"kind":               enumProp("What is predicted about the target bar.", "close_above", "close_below", "touch_above", "touch_below"),
 				"level":              {Type: "string", Pattern: decimalPattern, MaxLength: intPtr(40), Description: "Price level, exact decimal string."},
 				"probability":        {Type: "string", Pattern: decimalPattern, MaxLength: intPtr(20), Description: "Probability the kind comes true, a decimal string from 0 to 1."},
@@ -132,8 +134,8 @@ func registerChartPredictionRecord(s *gmcp.Server, store PredictionStore) {
 			}),
 		Annotations: &gmcp.ToolAnnotations{DestructiveHint: &no, OpenWorldHint: &no},
 	}, func(ctx context.Context, _ *gmcp.CallToolRequest, in predictionRecordIn) (*gmcp.CallToolResult, any, error) {
-		if _, err := parseChartSymbol(in.Symbol); err != nil {
-			return nil, nil, err
+		if _, err := predictionscore.ParsePredictionSymbol(in.Symbol); err != nil {
+			return nil, nil, toolErr(codeUnsupportedSymbol, predictionSymbols)
 		}
 		target, err := time.Parse(time.RFC3339, in.TargetBarOpenAt)
 		if err != nil {
@@ -150,6 +152,11 @@ func registerChartPredictionRecord(s *gmcp.Server, store PredictionStore) {
 				return nil, nil, toolErr(codeInvalidArgument, "cutoff_at must be RFC3339")
 			}
 			p.CutoffAt = cutoff.UTC()
+		}
+		if predictions.IsQuizStock(p.Symbol) {
+			if err := p.Validate(); err != nil {
+				return nil, nil, predictionStoreError(err)
+			}
 		}
 		row, err := store.Insert(ctx, p)
 		if err != nil {

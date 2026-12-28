@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/markettime"
 )
 
@@ -133,6 +134,14 @@ func (p Prediction) Validate() error {
 	if !ok {
 		return invalid("tf must be 15m, 1h, 4h or 1d")
 	}
+	if IsQuizStock(p.Symbol) {
+		if p.TF != "1d" {
+			return invalid("stock predictions require tf 1d")
+		}
+		if p.stockClose().IsZero() {
+			return invalid("target_bar_open_at must be a stock trading day")
+		}
+	}
 	switch p.Kind {
 	case KindCloseAbove, KindCloseBelow, KindTouchAbove, KindTouchBelow:
 	default:
@@ -192,4 +201,11 @@ func (f Filter) Validate() error {
 		return invalid("from must be before to")
 	}
 	return nil
+}
+
+func (p Prediction) stockClose() time.Time {
+	exchange, _, _ := strings.Cut(p.Symbol, ":")
+	market, _ := chartseries.StockRoute(exchange)
+	_, closeAt, _ := chartseries.StockDay(market, p.TargetBarOpenAt.UTC())
+	return closeAt
 }

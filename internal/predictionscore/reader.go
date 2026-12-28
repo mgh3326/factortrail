@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/getbars"
 	"github.com/mgh3326/factortrail/internal/markettime"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
@@ -19,7 +20,7 @@ import (
 // Symbol is a symbol of a supported exchange, split for the reader that
 // serves it. ATSymbol is the symbol AT's get_bars knows (UPBIT only).
 type Symbol struct {
-	Exchange string // UPBIT or BINANCE
+	Exchange string // Exchange prefix
 	Ticker   string // as written after the colon
 	ATSymbol string // UPBIT: QUOTE-BASE, for example KRW-BTC
 }
@@ -49,6 +50,25 @@ func ParseSymbol(s string) (Symbol, error) {
 	}
 	return Symbol{}, ErrUnsupportedSymbol
 }
+
+// ParsePredictionSymbol also accepts the stored stock symbols for predictions.
+// ParseSymbol stays crypto-only for plans and board lines.
+func ParsePredictionSymbol(s string) (Symbol, error) {
+	if !predictions.IsQuizStock(s) {
+		return ParseSymbol(s)
+	}
+	exchange, ticker, _ := strings.Cut(s, ":")
+	market, _ := chartseries.StockRoute(exchange)
+	if market == "kr" && krTicker.MatchString(ticker) || market == "us" && usTicker.MatchString(ticker) {
+		return Symbol{Exchange: exchange, Ticker: ticker}, nil
+	}
+	return Symbol{}, ErrUnsupportedSymbol
+}
+
+var (
+	krTicker = regexp.MustCompile(`^[A-Z0-9]{6}$`)
+	usTicker = regexp.MustCompile(`^[A-Z0-9]+(\.[A-Z0-9]+)*$`)
+)
 
 // BoardSymbol is the prediction symbol of a board market and symbol: the
 // upbit board writes KRW-BTC, the binance board BTCUSDT. It is empty for a

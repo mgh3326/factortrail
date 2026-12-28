@@ -339,3 +339,11 @@ func EquityChartSlots(market, segment string, step time.Duration, at time.Time) 
 func EquityChartDate(market string, at time.Time) int64 {
 	return dayOf(market, at).Unix()
 }
+
+// StockDay returns the market date (UTC midnight), regular close and stored
+// daily bar end. Both closes are zero on a non-session date.
+func StockDay(market string, at time.Time) (day, closeAt, end time.Time) {
+	day = dayOf(market, at)
+	_, closeAt = regularSessionBounds(market, day)
+	return day, closeAt.UTC(), dailyEnd(market, day)
+}

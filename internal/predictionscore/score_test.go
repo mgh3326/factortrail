@@ -293,3 +293,20 @@ func TestSymbols(t *testing.T) {
 		}
 	}
 }
+
+func TestPredictionSymbols(t *testing.T) {
+	for _, tc := range []struct {
+		input string
+		valid bool
+	}{
+		{"KRX:005930", true}, {"KRX:0167A0", true}, {"NASDAQ:NVDA", true},
+		{"NYSE:KO", true}, {"AMEX:SPY", true}, {"NYSE:BRK.B", true},
+		{"UPBIT:BTCKRW", true}, {"BINANCE:BTCUSDT", true},
+		{"KRX:5930", false}, {"KRW-BTC", false}, {"NASDAQ:", false}, {"NYSE:.KO", false},
+	} {
+		sym, err := ParsePredictionSymbol(tc.input)
+		if (err == nil) != tc.valid || tc.valid && sym.Exchange+":"+sym.Ticker != tc.input {
+			t.Errorf("%s: %+v, %v", tc.input, sym, err)
+		}
+	}
+}
