@@ -82,7 +82,12 @@ func (s server) quizDetail(w http.ResponseWriter, r *http.Request) {
 		}
 		page.ServerMillis = now.UnixMilli()
 	}
-	if s.quizBars == nil {
+	if quizStockDaily(view) {
+		page.StockDaily = true
+		if s.quizStockReader() == nil {
+			page.ChartUnavailable = quizChartNoSource
+		}
+	} else if s.quizBars == nil {
 		page.ChartUnavailable = quizChartNoSource
 	} else if _, _, ok := quizChartRoute(view); !ok {
 		page.ChartUnavailable = quizChartUnserved
@@ -189,6 +194,7 @@ type quizPage struct {
 	Rated            bool
 	FirstHitAtReveal bool
 	PriceUnit        string
+	StockDaily       bool
 	ChartUnavailable string
 	TFText, Cutoff   string         // the head's timeframe and KST cutoff
 	Keys             []quizKeyView  // after the reveal

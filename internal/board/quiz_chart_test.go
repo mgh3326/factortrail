@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/mgh3326/factortrail/internal/auth"
+	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/providers/chartapi"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
@@ -1261,4 +1262,151 @@ func TestQuizChartSolvable(t *testing.T) {
 	if reply.Chart != nil || reply.Solvable != nil {
 		t.Fatal("a chartless reply must not be solvable")
 	}
+}
+
+func TestQuizStockDailyChart(t *testing.T) {
+	for _, tc := range []struct {
+		symbol, market, venue string
+		hour, minute          int
+	}{
+		{"KRX:005930", "kr", "KRX", 0, 0},
+		{"NASDAQ:AAPL", "us", "NASD", 14, 30},
+	} {
+		t.Run(tc.symbol, func(t *testing.T) {
+			fri := time.Date(2026, 12, 18, tc.hour, tc.minute, 0, 0, time.UTC)
+			mon := fri.AddDate(0, 0, 3)
+			tue := mon.AddDate(0, 0, 1)
+			closeAt := func(at time.Time) time.Time { return at.Add(6*time.Hour + 30*time.Minute) }
+			stock := testChartSource(func(_ context.Context, q chartseries.Request) (chartseries.Result, error) {
+				if q.Market != tc.market || q.TF != "1d" {
+					t.Fatalf("route %+v", q)
+				}
+				var result chartseries.Result
+				add := func(at time.Time, venue string, complete bool) {
+					result.Bars = append(result.Bars, chartseries.Bar{Row: chartseries.Row{At: at, Venue: venue, Open: "100", High: "110", Low: "90", Close: "105"}, End: closeAt(at), Complete: complete})
+				}
+				add(fri.AddDate(0, 0, -1), tc.venue, false)
+				add(fri, tc.venue, true)
+				add(mon, "OTHER", true)
+				add(mon, tc.venue, true)
+				add(tue, tc.venue, true)
+				add(tue.AddDate(0, 0, 1), tc.venue, true)
+				return result, nil
+			})
+			d := quizAllKinds()
+			d.Question.Symbol, d.Question.TF = tc.symbol, "1d"
+			d.Question.CutoffAt = mon.Add(time.Hour)
+			d.Question.OutcomeUntil = closeAt(tue).Add(-time.Second)
+			d.Question.Prompt = "2026-12-20T00:00Z"
+			d.Question.SourceRef = new("secret-source")
+			d.Items[0].AnswerKey = json.RawMessage(`{"concept":"order_block","anchors":[{"bar_open_at":"` + fri.Format(time.RFC3339) + `","price":"100"}]}`)
+			d.Items[0].Evidence = json.RawMessage(`{"anchors":[{"bar_open_at":"` + fri.Format(time.RFC3339) + `","price":"100"}]}`)
+			d.Items[0].Focus = &predictions.QuizFocus{From: fri.AddDate(0, 0, 1), Until: tue}
+			d.Items[1].Focus = &predictions.QuizFocus{From: fri.AddDate(0, 0, 1), Until: mon}
+			get := func(detail predictions.QuizDetail, flag string) *quizChart {
+				h, err := New(&fixture{}, WithQuiz(quizPageFixture{detail: detail}), WithChart(stock))
+				if err != nil {
+					t.Fatal(err)
+				}
+				req := httptest.NewRequest("GET", "/quiz/9/chart?fill=1&revealed="+flag, nil)
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, req.WithContext(auth.WithIdentity(req.Context(), quizOperator)))
+				body := w.Body.String()
+				if flag == "0" {
+					for _, private := range []string{"concept", "key", "evidence", "anchors", "source_ref", "secret", strconv.FormatInt(mon.Unix(), 10)} {
+						if strings.Contains(body, private) {
+							t.Fatalf("leak %s: %s", private, body)
+						}
+					}
+				}
+				var reply quizChartReply
+				if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &reply) != nil || reply.Chart == nil || reply.Missing || reply.MissingBars != 0 || reply.HasZone || reply.Solvable != nil || reply.Wait || reply.Gained {
+					t.Fatalf("response %d %s", w.Code, body)
+				}
+				return reply.Chart
+			}
+			pre := get(d, "0")
+			if len(pre.Bars) != 1 || pre.Bars[0].T != fri.Unix() || pre.Items[0].Focus != nil || pre.Cutoff != 0 {
+				t.Fatalf("before %+v", pre)
+			}
+			post := get(revealed(d), "1")
+			if len(post.Bars) != 2 || post.Bars[0].T != fri.Unix() || post.Bars[1].T != mon.Unix() || post.Cutoff != mon.Unix() || post.Spots[0].T != fri.Unix() || len(post.Plans) != 1 || post.Plans[0].From != mon.Unix() {
+				t.Fatalf("after %+v", post)
+			}
+			if f := post.Items[0].Focus; f == nil || f.First != mon.Unix() || f.Last != mon.Unix() || post.Items[1].Focus != nil {
+				t.Fatalf("focus %+v", post.Items)
+			}
+			d.Question.CutoffAt = closeAt(fri)
+			if got := get(d, "0"); len(got.Bars) != 1 || got.Bars[0].T != fri.Unix() {
+				t.Fatalf("exact close %+v", got)
+			}
+		})
+	}
+}
+
+func TestQuizStockReadNotes(t *testing.T) {
+	view := quizAllKinds().View()
+	view.Symbol, view.TF = "KRX:005930", "1d"
+	for _, tc := range []struct {
+		name string
+		src  chartseries.Source
+		want string
+	}{
+		{"off", nil, quizChartNoSource},
+		{"api only", chartseries.Readers{API: &quizBarSource{}}, quizChartNoSource},
+		{"failed", testChartSource(func(context.Context, chartseries.Request) (chartseries.Result, error) {
+			return chartseries.Result{}, errors.New("read")
+		}), quizChartUnread},
+		{"empty", testChartSource(func(context.Context, chartseries.Request) (chartseries.Result, error) {
+			return chartseries.Result{}, nil
+		}), quizChartEmpty},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := server{chart: tc.src, quizBars: &quizBarSource{}}
+			got := s.quizChartFor(context.Background(), view, quizUntil, true)
+			if got.Chart != nil || !slices.Equal(got.Notes, []string{tc.want}) || got.Missing || got.MissingBars != 0 {
+				t.Fatalf("%+v", got)
+			}
+			if r := s.quizLayersFor(context.Background(), view.Symbol, view.TF, view.CutoffAt, quizUntil); r.Reason != quizLayersUnsupported {
+				t.Fatalf("layers %+v", r)
+			}
+		})
+	}
+}
+
+func TestQuizStockHistoryAndOutcome(t *testing.T) {
+	cut := time.Date(2018, 10, 29, 13, 30, 0, 0, time.UTC)
+	d := quizAllKinds()
+	d.Question.Symbol, d.Question.TF = "NYSE:IBM", "1d"
+	d.Question.CutoffAt = cut
+	d.Question.OutcomeUntil = cut.AddDate(9, 0, 0)
+	d.Items = d.Items[:1]
+	at := func(i int) time.Time { return cut.AddDate(0, 0, 2*i) }
+	d.Items[0].Evidence = json.RawMessage(`{"anchors":[{"bar_open_at":"` + at(-200).Format(time.RFC3339) + `"}]}`)
+	d.Items[0].AnswerKey = json.RawMessage(`{"anchors":[]}`)
+	s := server{chart: testChartSource(func(ctx context.Context, q chartseries.Request) (chartseries.Result, error) {
+		if q.From.Before(cut.AddDate(0, 0, -1500)) {
+			t.Fatal("read past history limit")
+		}
+		var out chartseries.Result
+		for i := -800; i < 1600; i++ {
+			open := at(i)
+			if !open.Before(q.From) && open.Before(q.Until) {
+				out.Bars = append(out.Bars, chartseries.Bar{Row: chartseries.Row{Venue: "NYSE", At: open}, End: open.Add(6 * time.Hour), Complete: true})
+			}
+		}
+		return out, nil
+	})}
+	check := func(d predictions.QuizDetail, now time.Time, first, after int) {
+		t.Helper()
+		r := s.quizChartFor(context.Background(), d.View(), now, false)
+		if r.Chart == nil || len(r.Chart.Bars) != after-first || r.Chart.Bars[0].T != at(first).Unix() || r.Chart.Bars[len(r.Chart.Bars)-1].T != at(after-1).Unix() {
+			t.Fatalf("history %d outcome %d: %+v", first, after, r.Notes)
+		}
+	}
+	check(d, cut, -120, 0)
+	d.Items[0].Focus = &predictions.QuizFocus{From: at(-150), Until: cut}
+	check(d, cut, -170, 0)
+	check(revealed(d), at(5), -220, 5)
+	check(revealed(d), d.Question.OutcomeUntil, -220, 1500)
 }

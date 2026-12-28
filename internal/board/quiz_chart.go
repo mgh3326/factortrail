@@ -39,6 +39,8 @@ const quizReadBudget = 12 * time.Second
 
 const (
 	quizChartNoSource = "저장 봉 조회가 설정되지 않아 차트가 없습니다."
+	quizChartUnread   = "저장 봉을 읽지 못해 차트가 없습니다. 잠시 뒤 다시 열어 주세요."
+	quizChartEmpty    = "이 구간의 저장 봉이 없어 차트가 없습니다."
 	quizChartUnserved = "이 종목은 저장 봉이 없어 차트를 그릴 수 없습니다."
 )
 
@@ -46,6 +48,7 @@ const (
 // cutoff line, the numbered spots and the plan prices.
 type quizChart struct {
 	TF     string          `json:"tf"`
+	Market string          `json:"market,omitempty"`
 	Bars   []jBar          `json:"bars"`
 	Cutoff int64           `json:"cutoff_t,omitempty"`
 	Spots  []quizSpot      `json:"spots,omitempty"`
@@ -376,11 +379,14 @@ func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, now
 		reply.Notes = []string{note}
 		return reply
 	}
+	ctx, cancel := context.WithTimeout(ctx, quizReadBudget)
+	defer cancel()
+	if quizStockDaily(view) {
+		return s.quizStockChart(ctx, view, now)
+	}
 	if s.quizBars == nil {
 		return without(quizChartNoSource)
 	}
-	ctx, cancel := context.WithTimeout(ctx, quizReadBudget)
-	defer cancel()
 	r, ok := QuizChartRangeFor(view, now)
 	if !ok {
 		return without(quizChartUnserved)
@@ -449,9 +455,9 @@ func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, now
 		case read.unsupported:
 			return without(quizChartUnserved)
 		case read.failed:
-			return without("저장 봉을 읽지 못해 차트가 없습니다. 잠시 뒤 다시 열어 주세요.")
+			return without(quizChartUnread)
 		}
-		return without("이 구간의 저장 봉이 없어 차트가 없습니다.")
+		return without(quizChartEmpty)
 	}
 	if !earliest.IsZero() {
 		if at := earliest.UTC().Truncate(step).Unix(); at >= slots[0].T && at < slots[first].T {
@@ -477,6 +483,13 @@ func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, now
 		}
 	}
 	chart := &quizChart{TF: view.TF, Bars: slots, Items: items}
+	return finishQuizChart(view, reply, chart, before, step, notes)
+}
+
+// finishQuizChart adds private marks only after reveal. A zero step preserves
+// the stored open of a stock anchor (time.Time.Truncate(0) is an identity).
+func finishQuizChart(view predictions.QuizView, reply quizChartReply, chart *quizChart, before int, step time.Duration, notes []string) quizChartReply {
+	slots := chart.Bars
 	if reply.Revealed {
 		if len(slots) > before {
 			chart.Cutoff = slots[before].T
@@ -487,7 +500,11 @@ func (s server) quizChartFor(ctx context.Context, view predictions.QuizView, now
 		if slices.ContainsFunc(chart.Spots, func(spot quizSpot) bool { return spot.T < slots[0].T }) {
 			notes = append(notes, "차트 범위보다 앞선 근거입니다")
 		}
-		chart.Plans = quizPlans(view.Items, slots, before)
+		from := max(min(before, len(slots)-quizPlanMinWidth), 0)
+		if chart.Market != "" && before < len(slots) {
+			from = before
+		}
+		chart.Plans = quizPlans(view.Items, slots[from].T)
 		for _, form := range quizForms(view.Items) {
 			if form.Kind == predictions.QuizPlan && form.Saved {
 				chart.Mine = append(chart.Mine, quizPlan{Item: form.Seq, Entry: form.Entry, Stop: form.Stop, TP1: form.TP1, TP2: form.TP2})
@@ -798,15 +815,14 @@ func (k quizPlanKey) rewards() (first, second, warning string) {
 // few bars follow the cutoff.
 const quizPlanMinWidth = 12
 
-func quizPlans(items []predictions.QuizItemView, slots []jBar, before int) []quizPlan {
+func quizPlans(items []predictions.QuizItemView, from int64) []quizPlan {
 	var plans []quizPlan
 	for _, item := range items {
 		var k quizPlanKey
 		if item.Kind != predictions.QuizPlan || json.Unmarshal(item.AnswerKey, &k) != nil {
 			continue
 		}
-		from := max(min(before, len(slots)-quizPlanMinWidth), 0)
-		plans = append(plans, quizPlan{Item: item.Seq, From: slots[from].T,
+		plans = append(plans, quizPlan{Item: item.Seq, From: from,
 			Entry: k.Entry, Stop: k.Stop, TP1: k.TP1, TP2: k.TP2, R: k.reward(), Decision: quizDecisionText[k.Decision]})
 	}
 	return plans

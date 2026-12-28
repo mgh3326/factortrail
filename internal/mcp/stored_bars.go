@@ -45,7 +45,7 @@ func storedBarsUntil(ctx context.Context, stored chartseries.Source, sym chartSy
 	if stored == nil {
 		return nil, 0, toolErr(codeNotConfigured, "the stored stock chart reader is not configured")
 	}
-	storedBars, skipped, err := chartseries.StoredBarsUntil(ctx, stored, chartseries.Request{
+	storedBars, skipped, err := chartseries.StoredBarsUntil(ctx, stored.ReadChart, chartseries.Request{
 		Market: market, Symbol: sym.Ticker, TF: tf, From: since, Until: cutoff,
 	}, venue, count)
 	if err == chartseries.ErrStockTimeframe {
