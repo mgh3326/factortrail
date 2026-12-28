@@ -507,3 +507,25 @@ func TestQuizDeadlineMigrationEmbedded(t *testing.T) {
 		}
 	}
 }
+
+func TestQuizStockDailyWindow(t *testing.T) {
+	q := testQuiz(quizItem("channel", QuizOutcomeGuess, `{"direction":"up"}`))
+	q.Symbol, q.TF = "NYSE:BRK.B", "1d"
+	q.CutoffAt = time.Date(2026, 3, 2, 21, 0, 0, 0, time.UTC)
+	q.OutcomeUntil = q.CutoffAt.AddDate(0, 0, 5)
+	q.Items[0].Focus = &QuizFocus{From: q.CutoffAt.AddDate(0, 0, -1500), Until: q.CutoffAt}
+	if _, err := q.Normalized(); err != nil {
+		t.Fatal(err)
+	}
+	if (QuizQuestionRow{Symbol: q.Symbol, TF: q.TF, Mode: q.Mode, CutoffAt: q.CutoffAt, OutcomeUntil: q.OutcomeUntil}).QuizFirstHitReadsBars() {
+		t.Fatal("a stock outcome must not request a first_hit window")
+	}
+	q.Items[0].Focus.From = q.Items[0].Focus.From.Add(-time.Second)
+	if _, err := q.Normalized(); err == nil {
+		t.Fatal("accepted focus older than 1500 days")
+	}
+	q.Items[0].Focus = &QuizFocus{From: q.CutoffAt, Until: q.CutoffAt.Add(time.Second)}
+	if _, err := q.Normalized(); err == nil {
+		t.Fatal("accepted focus ending after cutoff")
+	}
+}

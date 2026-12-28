@@ -12,6 +12,7 @@ import (
 	gmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/mgh3326/factortrail/internal/auth"
+	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/getbars"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 	"github.com/mgh3326/factortrail/internal/providers/binancepublic"
@@ -103,10 +104,37 @@ func quizSaveReadTool(ctx context.Context) string {
 	return "quiz_list"
 }
 
-func checkQuizStoredBars(ctx context.Context, q predictions.QuizQuestion, retro GetBarsReader, chart chartapi.Source, klines KlineReader) error {
-	sym, err := parseChartSymbol(q.Symbol)
+func parseQuizSymbol(symbol, tf string) (chartSymbol, error) {
+	if !predictions.IsQuizStock(symbol) {
+		return parseChartSymbol(symbol)
+	}
+	sym, err := parseChartUntilSymbol(symbol)
 	if err != nil {
-		return err
+		return chartSymbol{}, toolErr(codeUnsupportedSymbol, "주식은 KRX 6자리 코드 또는 NASDAQ, NYSE, AMEX 종목 코드(예: NYSE:BRK.B)를 사용하세요.")
+	}
+	if tf != "1d" {
+		return chartSymbol{}, toolErr(codeUnsupportedSymbol, "주식 퀴즈는 1d만 지원합니다.")
+	}
+	return sym, nil
+}
+
+func checkQuizStoredBars(ctx context.Context, q predictions.QuizQuestion, sym chartSymbol, retro GetBarsReader, chart chartapi.Source, klines KlineReader, stored chartseries.Source) error {
+	if market, venue := stockRoute(sym.Exchange); market != "" {
+		return q.CheckQuizBars(ctx, func(ctx context.Context, open time.Time) (predictions.QuizBar, error) {
+			// Budget one daily bar per calendar day. Only stored timestamps
+			// determine whether the cited bar exists and has closed.
+			count := max(1, int(q.CutoffAt.Sub(open)/(24*time.Hour))+1)
+			bars, _, err := storedBarsUntil(ctx, stored, sym, market, venue, q.TF, open, q.CutoffAt, count)
+			if err != nil && !errors.Is(err, errNoStoredBars) {
+				return predictions.QuizBar{}, err
+			}
+			for _, b := range bars {
+				if b.OpenAt.Equal(open) {
+					return predictions.QuizBar{Low: b.Low, High: b.High}, nil
+				}
+			}
+			return predictions.QuizBar{}, nil
+		})
 	}
 	step := predictions.QuizTimeframes[q.TF]
 	if chart != nil {

@@ -20,9 +20,10 @@ import (
 // an entry never filled, is none.
 
 const (
-	firstHitStop   = "stop"
-	firstHitTarget = "target"
-	firstHitNone   = "none"
+	stockFirstHitError = "주식 퀴즈는 거래일 누락 여부를 확인할 수 없어 first_hit을 지원하지 않습니다."
+	firstHitStop       = "stop"
+	firstHitTarget     = "target"
+	firstHitNone       = "none"
 
 	// maxFirstHitBars bounds the window a reveal reads.
 	maxFirstHitBars = 2000
@@ -239,6 +240,9 @@ func (q QuizQuestionRow) QuizFirstHitReadsBars() bool {
 }
 
 func firstHitWindow(q QuizQuestionRow) (time.Time, time.Time, string) {
+	if IsQuizStock(q.Symbol) {
+		return time.Time{}, time.Time{}, stockFirstHitError
+	}
 	step := QuizTimeframes[q.TF]
 	if step <= 0 {
 		return time.Time{}, time.Time{}, "the timeframe has no bar length"
