@@ -117,7 +117,7 @@ func invalid(format string, args ...any) error {
 }
 
 // Validate applies every rule that does not need the database clock. The
-// timing rules that compare with created_at are the database's alone.
+// store checks live stock timing against the returned database timestamp.
 func (p Prediction) Validate() error {
 	switch p.Mode {
 	case ModeLive, ModeBlind:

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
 )
 
@@ -308,5 +309,82 @@ func TestPredictionSymbols(t *testing.T) {
 		if (err == nil) != tc.valid || tc.valid && sym.Exchange+":"+sym.Ticker != tc.input {
 			t.Errorf("%s: %+v, %v", tc.input, sym, err)
 		}
+	}
+}
+
+type stockSource func(context.Context, chartseries.Request) (chartseries.Result, error)
+
+func (s stockSource) ReadChart(ctx context.Context, q chartseries.Request) (chartseries.Result, error) {
+	return s(ctx, q)
+}
+
+func TestStockDailyResults(t *testing.T) {
+	day := time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC) // Friday
+	end := day.Add(11 * time.Hour)
+	r := row(1, predictions.ModeLive, predictions.KindCloseAbove, "100", "0.6")
+	r.Symbol, r.TF, r.TargetBarOpenAt = "KRX:005930", "1d", day
+	full := chartseries.Bar{Row: chartseries.Row{Venue: "KRX", At: day.In(kst), Open: "99", High: "110", Low: "90", Close: "105"}, End: end, Complete: true}
+	midnight := full
+	midnight.At = day.Add(-9 * time.Hour)
+	partial := full
+	partial.Complete = false
+	miss := full
+	miss.Close = "100"
+	other := full
+	other.At = day.Add(-10 * time.Hour)
+	for _, tc := range []struct {
+		name           string
+		now            time.Time
+		bars           []chartseries.Bar
+		err            error
+		result, reason string
+	}{
+		{"before end", end.Add(-time.Second), nil, nil, Pending, ReasonTargetBarOpen},
+		{"no source", end, nil, nil, Unknown, ReasonNotConfigured},
+		{"error", end, nil, errors.New("read"), Unknown, ReasonSourceError},
+		{"unavailable", end, nil, chartseries.ErrStoredUnavailable, Unknown, ReasonSourceError},
+		{"KST midnight", end, []chartseries.Bar{midnight}, nil, Hit, ReasonConditionMet},
+		{"09 KST hit", end, []chartseries.Bar{full}, nil, Hit, ReasonConditionMet},
+		{"equal miss", end, []chartseries.Bar{miss}, nil, Miss, ReasonConditionNotMet},
+		{"duplicate", end, []chartseries.Bar{midnight, full}, nil, Unknown, ReasonCoverageUnknown},
+		{"incomplete", end, []chartseries.Bar{partial}, nil, Unknown, ReasonCoverageUnknown},
+		{"mixed", end, []chartseries.Bar{full, partial}, nil, Unknown, ReasonCoverageUnknown},
+		{"Saturday 10 KST", day.Add(25 * time.Hour), nil, nil, Pending, ReasonTargetBarNotStored},
+		{"before deadline", end.Add(24*time.Hour - time.Second), []chartseries.Bar{other}, nil, Pending, ReasonTargetBarNotStored},
+		{"deadline", end.Add(24 * time.Hour), nil, nil, Unknown, ReasonBarMissing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reader := Reader{}
+			calls := 0
+			if tc.name != "no source" {
+				reader.Stored = stockSource(func(_ context.Context, q chartseries.Request) (chartseries.Result, error) {
+					calls++
+					if q.Market != "kr" || q.Symbol != "005930" || q.TF != "1d" || !q.AsOf.Equal(end) {
+						t.Fatalf("request = %+v", q)
+					}
+					return chartseries.Result{Bars: tc.bars}, tc.err
+				})
+			}
+			got := Score(context.Background(), reader, []predictions.Row{r}, tc.now).Rows[0]
+			if got.Result != tc.result || got.Reason != tc.reason || calls > 1 || tc.now.Before(end) && calls != 0 {
+				t.Fatalf("got %s %s (%d reads)", got.Result, got.Reason, calls)
+			}
+		})
+	}
+}
+
+func TestStockScoresGroupDatesAndKeepPendingAndUnknown(t *testing.T) {
+	day := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	var rows []predictions.Row
+	for i := range 3 {
+		r := row(int64(i+1), predictions.ModeLive, predictions.KindCloseAbove, "100", "0.6")
+		r.Symbol, r.TF, r.TargetBarOpenAt = "KRX:005930", "1d", day.AddDate(0, 0, i)
+		rows = append(rows, r)
+	}
+	reader := &fakeReader{bars: map[time.Time]Lookup{day: bar("110", "90", "105")}}
+	rep := Score(context.Background(), reader, rows, day.Add(73*time.Hour))
+	a := rep.Aggregates[0]
+	if reader.calls != 1 || len(reader.asked) != 3 || a.Count != 3 || a.Hits != 1 || a.Pending != 1 || a.Unknown != 1 || a.Misses != 0 || a.HitRate == nil || *a.HitRate != 1 {
+		t.Fatalf("reader=%+v aggregate=%+v", reader, a)
 	}
 }

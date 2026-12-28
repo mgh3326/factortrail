@@ -98,7 +98,7 @@ type Options struct {
 	// symbols), and Retro and Klines are not read for them. Nil keeps the
 	// readers above.
 	Chart chartapi.Source
-	// StoredChart supplies stored KR and US bars for charts and quiz validation.
+	// StoredChart supplies stored KR and US bars for charts, prediction scores and quiz validation.
 	StoredChart chartseries.Source
 	Logger      *slog.Logger
 	upbit       *upbitCandles
@@ -158,7 +158,7 @@ func NewHandler(o Options) (http.Handler, error) {
 			tool{"chart_prediction_record", func(s *gmcp.Server, _ Retro) { registerChartPredictionRecord(s, o.Predictions) }},
 			tool{"chart_prediction_list", func(s *gmcp.Server, _ Retro) { registerChartPredictionList(s, o.Predictions) }},
 			tool{"chart_prediction_scores", func(s *gmcp.Server, _ Retro) {
-				registerChartPredictionScores(s, o.Predictions, bars, o.Klines, o.Chart)
+				registerChartPredictionScores(s, o.Predictions, bars, o.Klines, o.Chart, o.StoredChart)
 			}},
 			tool{"chart_bars_until", func(s *gmcp.Server, _ Retro) {
 				registerChartBarsUntil(s, bars, o.Klines, o.Chart, o.StoredChart, o.upbit)

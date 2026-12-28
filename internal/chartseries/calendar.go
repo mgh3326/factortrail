@@ -340,10 +340,15 @@ func EquityChartDate(market string, at time.Time) int64 {
 	return dayOf(market, at).Unix()
 }
 
-// StockDay returns the market date (UTC midnight), regular close and stored
-// daily bar end. Both closes are zero on a non-session date.
-func StockDay(market string, at time.Time) (day, closeAt, end time.Time) {
-	day = dayOf(market, at)
+// StockDay bounds a stored daily read by market date. The regular close
+// controls live writes, while the daily end controls scoring. Both closes
+// are zero outside a supported trading session.
+func StockDay(market string, at time.Time) (from, closeAt, end time.Time) {
+	day := dayOf(market, at)
+	from = day
+	if market == "kr" {
+		from = clock(day, 0, seoul).UTC()
+	}
 	_, closeAt = regularSessionBounds(market, day)
-	return day, closeAt.UTC(), dailyEnd(market, day)
+	return from, closeAt.UTC(), dailyEnd(market, day)
 }
