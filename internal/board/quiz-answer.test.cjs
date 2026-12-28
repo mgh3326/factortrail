@@ -586,6 +586,28 @@ test("a set link waits for a queued save, also after an earlier failed one", asy
   assert.deepEqual(assigned, ["/quiz/10"]);
 });
 
+test("a set link waits for what is changed while it waits", async () => {
+  const first = yesNo();
+  const second = itemForm(5, "number", [text("value")]);
+  const {posts, next, assigned} = page([first, second], {links: true});
+  set(first, "value", "true");
+  next.fire("click");
+  set(second, "value", "1");
+  set(second, "value", "2"); // queued behind the second item's running save
+  await posts[0].answer(ok);
+  assert.deepEqual(assigned, []);
+  await posts[1].answer(ok);
+  assert.equal(sent(posts[2]).value, "2");
+  second.querySelector('input[name="value"]').value = "23"; // still being typed: no change event yet
+  await posts[2].answer(ok);
+  assert.deepEqual(assigned, []);
+  assert.equal(sent(posts[3]).value, "23");
+  await posts[3].answer(ok);
+  await settle();
+  assert.deepEqual(assigned, ["/quiz/10"]);
+  assert.equal(posts.length, 4);
+});
+
 test("a set link leaves on the second press while the save keeps failing", async () => {
   const form = yesNo();
   const {posts, next, assigned} = page([form], {links: true});
