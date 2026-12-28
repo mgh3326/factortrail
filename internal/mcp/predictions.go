@@ -107,7 +107,15 @@ type predictionRecordIn struct {
 	Context         json.RawMessage `json:"context,omitempty"`
 }
 
-const predictionSymbols = "UPBIT:<BASE><KRW|BTC|USDT>, BINANCE:<spot symbol>, KRX:<6 uppercase letters or digits>, NASDAQ:<symbol>, NYSE:<symbol> or AMEX:<symbol> (e.g. NYSE:BRK.B)."
+const predictionSymbols = "UPBIT:<BASE><KRW|BTC|USDT>, BINANCE:<spot symbol>, KRX:<6 uppercase letters or digits>, " +
+	"NASDAQ:<symbol>, NYSE:<symbol> or AMEX:<symbol> (e.g. NYSE:BRK.B)."
+
+func validatePredictionSymbol(value string) error {
+	if _, err := predictionscore.ParsePredictionSymbol(value); err != nil {
+		return toolErr(codeUnsupportedSymbol, predictionSymbols)
+	}
+	return nil
+}
 
 func registerChartPredictionRecord(s *gmcp.Server, store PredictionStore) {
 	no := false
@@ -134,8 +142,8 @@ func registerChartPredictionRecord(s *gmcp.Server, store PredictionStore) {
 			}),
 		Annotations: &gmcp.ToolAnnotations{DestructiveHint: &no, OpenWorldHint: &no},
 	}, func(ctx context.Context, _ *gmcp.CallToolRequest, in predictionRecordIn) (*gmcp.CallToolResult, any, error) {
-		if _, err := predictionscore.ParsePredictionSymbol(in.Symbol); err != nil {
-			return nil, nil, toolErr(codeUnsupportedSymbol, predictionSymbols)
+		if err := validatePredictionSymbol(in.Symbol); err != nil {
+			return nil, nil, err
 		}
 		target, err := time.Parse(time.RFC3339, in.TargetBarOpenAt)
 		if err != nil {
@@ -697,6 +705,11 @@ func registerChartPredictionScores(s *gmcp.Server, store PredictionStore, retro 
 		f, err := in.filter()
 		if err != nil {
 			return nil, nil, err
+		}
+		if f.Symbol != "" {
+			if err := validatePredictionSymbol(f.Symbol); err != nil {
+				return nil, nil, err
+			}
 		}
 		rows, err := store.List(ctx, f)
 		if err != nil {

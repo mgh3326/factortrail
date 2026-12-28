@@ -610,6 +610,15 @@ func TestStockRecordTradingDate(t *testing.T) {
 	}
 }
 
+func TestStockScoreFilterRefusesMalformedTicker(t *testing.T) {
+	store := &memStore{}
+	s := predServer(t, Options{Predictions: store})
+	tr := s.call(t, "chart_prediction_scores", map[string]any{"symbol": "NASDAQ:"})
+	if !tr.IsError || !strings.HasPrefix(tr.text(), codeUnsupportedSymbol+" · ") || len(store.filters) != 0 {
+		t.Fatalf("bad stock filter: %s, reads=%d", tr.text(), len(store.filters))
+	}
+}
+
 func TestStockScoresUseStoredDailyAtEarlyClose(t *testing.T) {
 	day := time.Date(2026, 11, 27, 0, 0, 0, 0, time.UTC)
 	end := day.Add(18 * time.Hour)
