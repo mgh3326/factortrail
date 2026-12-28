@@ -138,7 +138,8 @@ func FirstBarOpen(t time.Time, step time.Duration) time.Time {
 	return first
 }
 
-// Validate applies every rule that does not need the database clock.
+// Validate checks plan fields. The recording caller also counts stock
+// sessions before insertion, using the same calendar as replay.
 func (p TradePlan) Validate() error {
 	switch p.AuthorKind {
 	case AuthorOperator, AuthorClaude, AuthorAnalyst, AuthorRule:
@@ -170,11 +171,18 @@ func (p TradePlan) Validate() error {
 	if !p.ExpiresAt.After(p.PublishedAt) {
 		return invalid("expires_at must be after published_at")
 	}
-	if p.ExpiresAt.Sub(p.PublishedAt) > MaxPlanBars*step {
-		return invalid("a plan spans at most %d bars of its tf", MaxPlanBars)
-	}
-	if FirstBarOpen(p.PublishedAt, step).Add(step).After(p.ExpiresAt) {
-		return invalid("expires_at must leave room for a whole bar of tf after published_at")
+	// The recording tool counts whole stock sessions with the market calendar.
+	if IsQuizStock(p.Symbol) {
+		if p.TF != "1d" {
+			return invalid("stock plans require tf 1d")
+		}
+	} else {
+		if p.ExpiresAt.Sub(p.PublishedAt) > MaxPlanBars*step {
+			return invalid("a plan spans at most %d bars of its tf", MaxPlanBars)
+		}
+		if FirstBarOpen(p.PublishedAt, step).Add(step).After(p.ExpiresAt) {
+			return invalid("expires_at must leave room for a whole bar of tf after published_at")
+		}
 	}
 	if len(p.SourceRef) > MaxSourceRef {
 		return invalid("source_ref is at most %d bytes", MaxSourceRef)

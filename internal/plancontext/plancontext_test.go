@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/predictionscore"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
@@ -227,6 +228,52 @@ func TestUnreadableSnapshotBucketsAsNa(t *testing.T) {
 	for _, raw := range []json.RawMessage{nil, json.RawMessage(`not json`), json.RawMessage(`{}`)} {
 		if b := Buckets(raw, "live"); b["funding"] != "na" || b["volume"] != "na" {
 			t.Errorf("Buckets(%q) = %v", raw, b)
+		}
+	}
+}
+
+func TestStockPlanContext(t *testing.T) {
+	// Before Monday's daily end, Friday is still the latest closed session.
+	monday := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	for _, symbol := range []string{"KRX:005930", "NYSE:BRK.B"} {
+		p := plan()
+		p.Symbol, p.TF, p.PublishedAt = symbol, "1d", monday
+		market := "kr"
+		if symbol == "NYSE:BRK.B" {
+			market = "us"
+		}
+		var bars []Bar
+		for end := chartseries.DailyEndAfter(market, monday.AddDate(0, 0, -50)); end.Before(monday); end = chartseries.DailyEndAfter(market, end) {
+			bars = append(bars, Bar{OpenAt: end.Truncate(24 * time.Hour), CloseAt: end, Volume: "100", Source: "stored"})
+		}
+		bars[len(bars)-1].Volume = "150"
+		for _, tc := range []struct {
+			name string
+			bars []Bar
+			at   time.Time
+			want string
+		}{
+			{"weekend", bars, monday, ""},
+			{"gap", append(append([]Bar{}, bars[:len(bars)-5]...), bars[len(bars)-4:]...), monday, ReasonNoBars},
+			{"stale", bars, chartseries.DailyEndAfter(market, monday), ReasonStaleBar},
+		} {
+			api := &fakeContext{err: errors.New("unavailable")}
+			b := Builder{Context: api, Bars: barsFn(tc.bars, nil)}
+			p.PublishedAt = tc.at
+			raw, err := b.Build(context.Background(), p)
+			var snap Snapshot
+			if err != nil || json.Unmarshal(raw, &snap) != nil {
+				t.Fatalf("%s: %s %v", symbol, raw, err)
+			}
+			if snap.Volume.Unavailable != tc.want || (tc.want == "" && snap.Volume.Value["ratio"] != "1.500000") {
+				t.Errorf("%s %s: %+v", symbol, tc.name, snap.Volume)
+			}
+			if market == "kr" && (api.invoked != 1 || api.market != "kr" || api.symbol != "005930" || snap.FundingRate.Unavailable != ReasonAPIUnavailable) {
+				t.Errorf("kr: %+v %+v", api, snap)
+			}
+			if market == "us" && (api.invoked != 0 || snap.FundingRate.Unavailable != ReasonAPIMissing) {
+				t.Errorf("us: %+v %+v", api, snap)
+			}
 		}
 	}
 }

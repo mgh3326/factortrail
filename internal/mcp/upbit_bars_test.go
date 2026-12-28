@@ -241,7 +241,7 @@ func TestPlanBarsUsesOnlyStoredVolume(t *testing.T) {
 	open := time.Date(2026, 4, 15, 7, 0, 0, 0, time.UTC)
 	retro := &fakeRetro{get: func(*autotrader.GetBarsParams) autotrader.Result { return page() }}
 	symbol := predictionscore.Symbol{Exchange: "UPBIT", ATSymbol: "KRW-BTC"}
-	bars, err := planBars(retro, nil)(context.Background(), symbol, "1h", open.Add(time.Hour), 1)
+	bars, err := planBars(retro, nil, nil)(context.Background(), symbol, "1h", open.Add(time.Hour), 1)
 	if err != nil || len(bars) != 0 {
 		t.Fatalf("plan bars=%+v error=%v", bars, err)
 	}
@@ -253,7 +253,7 @@ func TestPlanBarsRejectsUnattributedOpen(t *testing.T) {
 		return page(upbitRow(open.Add(-time.Hour), "101", false), unattributedRow(open))
 	}}
 	symbol := predictionscore.Symbol{Exchange: "UPBIT", ATSymbol: "KRW-BTC"}
-	bars, err := planBars(retro, nil)(context.Background(), symbol, "1h", open.Add(time.Hour), 2)
+	bars, err := planBars(retro, nil, nil)(context.Background(), symbol, "1h", open.Add(time.Hour), 2)
 	if err == nil || !strings.HasPrefix(err.Error(), codeUpstream+" · ") || len(bars) != 0 {
 		t.Fatalf("plan bars=%+v error=%v", bars, err)
 	}

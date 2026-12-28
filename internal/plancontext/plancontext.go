@@ -19,6 +19,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/predictionscore"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
@@ -102,7 +103,7 @@ func (b Builder) Build(ctx context.Context, p predictions.TradePlan) (json.RawMe
 	if b.Now != nil {
 		now = b.Now
 	}
-	sym, err := predictionscore.ParseSymbol(p.Symbol)
+	sym, err := predictionscore.ParsePredictionSymbol(p.Symbol)
 	if err != nil {
 		return nil, err
 	}
@@ -129,7 +130,12 @@ func (b Builder) volume(ctx context.Context, sym predictionscore.Symbol, tf stri
 	bars = bars[len(bars)-21:]
 	last := bars[20]
 	step := predictions.Timeframes[tf]
-	if asOf.Sub(last.CloseAt) >= step {
+	market, _ := chartseries.StockRoute(sym.Exchange)
+	if market != "" {
+		if last.CloseAt.After(asOf) || !chartseries.DailyEndAfter(market, last.CloseAt).After(asOf) {
+			return Part{Unavailable: ReasonStaleBar}
+		}
+	} else if asOf.Sub(last.CloseAt) >= step {
 		return Part{Unavailable: ReasonStaleBar}
 	}
 	sum := new(big.Rat)
@@ -137,7 +143,12 @@ func (b Builder) volume(ctx context.Context, sym predictionscore.Symbol, tf stri
 		if bar.Partial {
 			return Part{Unavailable: ReasonPartialBar}
 		}
-		if i > 0 && !bar.OpenAt.Equal(bars[i-1].OpenAt.Add(step)) {
+		if market != "" {
+			_, _, end := chartseries.StockDay(market, bar.OpenAt)
+			if end.IsZero() || !bar.CloseAt.Equal(end) || (i > 0 && !end.Equal(chartseries.DailyEndAfter(market, bars[i-1].CloseAt))) {
+				return Part{Unavailable: ReasonNoBars}
+			}
+		} else if i > 0 && !bar.OpenAt.Equal(bars[i-1].OpenAt.Add(step)) {
 			return Part{Unavailable: ReasonNoBars}
 		}
 		v, ok := new(big.Rat).SetString(bar.Volume)
@@ -173,14 +184,18 @@ func (b Builder) apiParts(ctx context.Context, sym predictionscore.Symbol, asOf 
 		p := Part{Unavailable: reason}
 		return apiResult{p, p, p, p, p, p}
 	}
-	if b.Context == nil {
+	market, _ := chartseries.StockRoute(sym.Exchange)
+	if b.Context == nil || market == "us" {
 		return missing(ReasonAPIMissing)
+	}
+	if market == "" {
+		market = "crypto"
 	}
 	symbol := sym.Ticker
 	if sym.Exchange == "UPBIT" {
 		symbol = sym.ATSymbol
 	}
-	mc, err := b.Context.MarketContext(ctx, "crypto", symbol, asOf)
+	mc, err := b.Context.MarketContext(ctx, market, symbol, asOf)
 	if err != nil {
 		var ce *autotrader.CallError
 		if errors.As(err, &ce) && ce.Code == autotrader.ErrorCodeFeatureOff {

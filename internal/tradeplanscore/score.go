@@ -2,13 +2,12 @@ package tradeplanscore
 
 import (
 	"context"
-	"math/big"
-	"sort"
-	"time"
-
 	"github.com/mgh3326/factortrail/internal/plancontext"
 	"github.com/mgh3326/factortrail/internal/predictionscore"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
+	"math/big"
+	"sort"
+	"time"
 )
 
 // Scored is a stored plan with its result. Bars are the bars the plan was
@@ -95,6 +94,12 @@ type Report struct {
 // reader's 6 x 500 bar walk.
 const readSpanBars = 2500
 
+// Stored readers can batch the many dates of a plan. Existing bar
+// readers still supply TargetBars, including the crypto replay fixtures.
+type planReader interface {
+	PlanBars(context.Context, predictionscore.Symbol, string, []time.Time) map[time.Time]predictionscore.Lookup
+}
+
 // Score scores rows at now, in the order given, and aggregates them. The
 // reader is asked per symbol and timeframe for the union of the bars the plans
 // of that pair are replayed over, in chunks no wider than readSpanBars.
@@ -111,7 +116,7 @@ func Score(ctx context.Context, reader predictionscore.BarReader, rows []predict
 		g := groups[key]
 		if g == nil {
 			g = &group{opens: map[time.Time]bool{}}
-			g.symbol, g.err = predictionscore.ParseSymbol(row.Symbol)
+			g.symbol, g.err = predictionscore.ParsePredictionSymbol(row.Symbol)
 			groups[key] = g
 		}
 		for _, o := range Opens(row, now) {
@@ -128,6 +133,10 @@ func Score(ctx context.Context, reader predictionscore.BarReader, rows []predict
 			opens = append(opens, o)
 		}
 		sort.Slice(opens, func(i, j int) bool { return opens[i].Before(opens[j]) })
+		read := reader.TargetBars
+		if ranged, ok := reader.(planReader); ok {
+			read = ranged.PlanBars
+		}
 		step := predictions.Timeframes[key[1]]
 		// One read per chunk whose first and last bar lie at most readSpanBars
 		// apart: the readers walk back from the newest bar they are asked for and
@@ -138,7 +147,7 @@ func Score(ctx context.Context, reader predictionscore.BarReader, rows []predict
 			for end < len(opens) && opens[end].Sub(opens[start]) <= readSpanBars*step {
 				end++
 			}
-			for o, l := range reader.TargetBars(ctx, g.symbol, key[1], opens[start:end]) {
+			for o, l := range read(ctx, g.symbol, key[1], opens[start:end]) {
 				g.found[o] = l
 			}
 			start = end

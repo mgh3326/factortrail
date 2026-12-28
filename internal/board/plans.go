@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/predictionscore"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
 	"github.com/mgh3326/factortrail/internal/riskreward"
@@ -199,6 +200,8 @@ func planReasonLabel(reason string) string {
 		return "공개와 만기 사이에 닫힌 봉이 한 개도 없어 아무 봉도 보지 못했습니다"
 	case tradeplanscore.ReasonSameBarStopTarget:
 		return "한 봉이 손절가와 목표에 모두 닿아 순서를 알 수 없습니다(R 없음)"
+	case tradeplanscore.ReasonTargetBarNotStored:
+		return "일봉 저장을 기다리고 있습니다"
 	case tradeplanscore.ReasonBarMissing:
 		return "판정에 필요한 봉이 없습니다(손실로 세지 않음)"
 	case tradeplanscore.ReasonCoverageUnknown:
@@ -333,8 +336,11 @@ func plansRRURL(mode, kind string, filter rrListFilter) string {
 }
 
 func planRiskReward(p predictions.PlanRow) (rrListRow, string) {
-	sym, err := predictionscore.ParseSymbol(p.Symbol)
-	market := strings.ToLower(sym.Exchange)
+	sym, err := predictionscore.ParsePredictionSymbol(p.Symbol)
+	market, _ := chartseries.StockRoute(sym.Exchange)
+	if market == "" {
+		market = strings.ToLower(sym.Exchange)
+	}
 	levels := rrLevels{Side: p.Side, Stop: p.Stop}
 	var lo, hi *big.Rat
 	for _, level := range planPositionLadder(p) {
@@ -375,7 +381,7 @@ func planRiskReward(p predictions.PlanRow) (rrListRow, string) {
 	if sym.ATSymbol != "" {
 		symbol = sym.ATSymbol
 		row.Currency, _, _ = strings.Cut(symbol, "-")
-	} else {
+	} else if sym.Exchange == "BINANCE" {
 		row.Currency = binanceSymbolQuote(symbol)
 	}
 	tf := p.TF

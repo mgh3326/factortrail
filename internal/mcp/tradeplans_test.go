@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
 	"github.com/mgh3326/factortrail/internal/providers/binancepublic"
 	"github.com/mgh3326/factortrail/internal/providers/predictions"
@@ -298,7 +299,7 @@ func TestPlanRecordRefusalsUseClosedCodesAndWriteNothing(t *testing.T) {
 		mutate func(map[string]any)
 		want   string
 	}{
-		"unsupported symbol":   {func(a map[string]any) { a["symbol"] = "KRX:005930" }, codeUnsupportedSymbol},
+		"unsupported symbol":   {func(a map[string]any) { a["symbol"] = "KRX:00593" }, codeUnsupportedSymbol},
 		"bad published_at":     {func(a map[string]any) { a["published_at"] = "tomorrow" }, codeInvalidArgument},
 		"stop above a long":    {func(a map[string]any) { a["stop"] = "105" }, codeInvalidArgument},
 		"targets not rising":   {func(a map[string]any) { a["targets"] = []string{"130", "120"} }, codeInvalidArgument},
@@ -492,5 +493,95 @@ func TestPlanLadderRecordListAndScores(t *testing.T) {
 	tr = s.call(t, "trade_plan_scores", map[string]any{})
 	if strings.Contains(string(tr.StructuredContent), "ladder_fills") || strings.Contains(string(tr.StructuredContent), "filled_weight") {
 		t.Errorf("non-ladder scores carry ladder fields: %s", tr.StructuredContent)
+	}
+}
+
+func TestStockPlanRecordListAndScores(t *testing.T) {
+	day := time.Date(2025, 12, 1, 0, 0, 0, 0, time.UTC)
+	nowFunc = func() time.Time { return day.Add(22 * time.Hour) }
+	t.Cleanup(func() { nowFunc = time.Now })
+	store := &memPlans{now: day}
+	stored := storedChartFunc(func(_ context.Context, q chartseries.Request) (chartseries.Result, error) {
+		if q.AsOf.Before(day) {
+			return chartseries.Result{}, errors.New("context unavailable")
+		}
+		venue := map[string]string{"005930": "KRX", "MSFT": "NASD", "BRK.B": "NYSE", "SPY": "AMEX"}[q.Symbol]
+		return chartseries.Result{Bars: chartseries.Daily(q, []chartseries.Row{{At: day, Venue: venue, Open: "112", Low: "108", High: "115", Close: "112", Volume: "10"}})}, nil
+	})
+	s := predServer(t, Options{TradePlans: store, StoredChart: stored})
+	for _, symbol := range []string{"KRX:005930", "NASDAQ:MSFT", "NYSE:BRK.B", "AMEX:SPY"} {
+		args := planArgs()
+		args["symbol"], args["tf"] = symbol, "1d"
+		args["published_at"], args["expires_at"] = "2025-12-01T08:00:00+09:00", "2025-12-01T15:30:00+09:00"
+		if symbol != "KRX:005930" {
+			args["expires_at"] = "2025-12-01T21:00:00Z"
+		}
+		if tr := s.call(t, "trade_plan_record", args); tr.IsError {
+			t.Fatalf("%s: %s", symbol, tr.text())
+		}
+		if got := store.inserts[len(store.inserts)-1]; got.Symbol != symbol || !strings.Contains(string(got.Context), "bars_unavailable") {
+			t.Fatalf("stored %+v context %s", got, got.Context)
+		}
+		if tr := s.call(t, "trade_plan_list", map[string]any{"symbol": symbol}); tr.IsError || store.filters[len(store.filters)-1].Symbol != symbol {
+			t.Fatal(tr.text())
+		}
+	}
+	tr := s.call(t, "trade_plan_scores", map[string]any{})
+	var out tradePlanScoresOut
+	if tr.IsError || json.Unmarshal(tr.StructuredContent, &out) != nil || len(out.Plans) != 4 {
+		t.Fatal(tr.text())
+	}
+	for _, row := range out.Plans {
+		if row.State != "expired_open" || row.EntryBarOpen == nil || !row.EntryBarOpen.Equal(day) {
+			t.Errorf("score %+v", row)
+		}
+	}
+}
+
+func TestStockPlanRecordBounds(t *testing.T) {
+	store := &memPlans{}
+	s := predServer(t, Options{TradePlans: store})
+	for _, tc := range []struct{ tf, start, end, want string }{
+		{"4h", "2025-12-01T08:00:00+09:00", "2025-12-01T15:30:00+09:00", "1d"},
+		{"1d", "2025-12-01T09:05:00+09:00", "2025-12-01T15:30:00+09:00", "at least 1"},
+		{"1d", "2025-11-29T00:00:00Z", "2025-11-30T23:00:00Z", "at least 1"},
+		{"1d", "2025-12-25T00:00:00Z", "2025-12-25T12:00:00Z", "at least 1"},
+	} {
+		args := planArgs()
+		args["symbol"], args["tf"], args["published_at"], args["expires_at"] = "KRX:005930", tc.tf, tc.start, tc.end
+		tr := s.call(t, "trade_plan_record", args)
+		if !tr.IsError || !strings.HasPrefix(tr.text(), codeInvalidArgument) || !strings.Contains(tr.text(), tc.want) {
+			t.Errorf("%+v: %s", tc, tr.text())
+		}
+	}
+	if len(store.inserts) != 0 {
+		t.Fatal("invalid plan reached store")
+	}
+}
+
+func TestStockPlanSessionLimit(t *testing.T) {
+	store := &memPlans{}
+	s := predServer(t, Options{TradePlans: store})
+	start := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := start
+	args := planArgs()
+	args["symbol"], args["tf"], args["published_at"] = "KRX:005930", "1d", start.Format(time.RFC3339)
+	for n := 1; n <= 261; n++ {
+		end = chartseries.DailyEndAfter("kr", end)
+		if n < 260 {
+			continue
+		}
+		_, closeAt, _ := chartseries.StockDay("kr", end)
+		args["expires_at"] = closeAt.Format(time.RFC3339)
+		tr := s.call(t, "trade_plan_record", args)
+		if n == 260 && tr.IsError {
+			t.Fatal(tr.text())
+		}
+		if n == 261 && (!tr.IsError || !strings.HasPrefix(tr.text(), codeInvalidArgument) || !strings.Contains(tr.text(), "at most 260")) {
+			t.Fatal(tr.text())
+		}
+	}
+	if len(store.inserts) != 1 {
+		t.Fatalf("inserts: %d", len(store.inserts))
 	}
 }

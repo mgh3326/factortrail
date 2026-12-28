@@ -652,7 +652,7 @@ func newBoardHandler(ctx context.Context, cfg config.Config, log *slog.Logger, m
 			scoreBars, quizBars = direct, direct
 		}
 		if scoreBars != nil {
-			reader := predictionscore.Reader{AT: scoreBars, Klines: binance, Chart: chartClient}
+			reader := predictionscore.Reader{AT: scoreBars, Klines: binance, Chart: chartClient, Stored: chartReaders.Stored}
 			opts = append(opts, board.WithPredictions(chartStore, reader), board.WithTradePlans(chartStore, reader))
 		}
 		opts = append(opts, quizRevealOptions(chartStore, quizBars, chartClient, binance)...)

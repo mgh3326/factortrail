@@ -7,6 +7,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	gmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/mgh3326/factortrail/internal/chartseries"
 	"github.com/mgh3326/factortrail/internal/plancontext"
 	"github.com/mgh3326/factortrail/internal/predictionscore"
 	"github.com/mgh3326/factortrail/internal/providers/autotrader"
@@ -22,8 +23,8 @@ type TradePlanStore interface {
 }
 
 // planBars reads closed bars with their volume for the context snapshot:
-// UPBIT from stored bars, BINANCE from the public klines.
-func planBars(retro GetBarsReader, klines KlineReader) plancontext.Bars {
+// UPBIT from stored bars, BINANCE from public klines, stocks from stored daily bars.
+func planBars(retro GetBarsReader, klines KlineReader, stocks chartseries.Source) plancontext.Bars {
 	return func(ctx context.Context, sym predictionscore.Symbol, tf string, cutoff time.Time, count int) ([]plancontext.Bar, error) {
 		var rows []chartBarOut
 		var source string
@@ -49,7 +50,15 @@ func planBars(retro GetBarsReader, klines KlineReader) plancontext.Bars {
 			source = "binance_public"
 			rows, err = binanceBarsUntil(ctx, klines, sym.Ticker, tf, cutoff, count)
 		default:
-			return nil, toolErr(codeUnsupportedSymbol, "no bar source for the symbol")
+			market, venue := chartseries.StockRoute(sym.Exchange)
+			if market == "" {
+				return nil, toolErr(codeUnsupportedSymbol, "no bar source for the symbol")
+			}
+			source = "stored"
+			if now := nowFunc(); now.Before(cutoff) {
+				cutoff = now
+			}
+			rows, _, err = storedBarsUntil(ctx, stocks, sym, market, venue, tf, time.Time{}, cutoff, count)
 		}
 		if err != nil {
 			return nil, err
@@ -94,11 +103,13 @@ func decimalProp(desc string) *jsonschema.Schema {
 // liveReserve is the part of the live window kept for the insert itself.
 var liveReserve = 10 * time.Second
 
+const stockPlanRules = "Stocks (KRX, NASDAQ, NYSE, AMEX) require 1d and 1 to 260 regular sessions opening at or after published_at and closing by expires_at. "
+
 func registerTradePlanRecord(s *gmcp.Server, store TradePlanStore, builder plancontext.Builder) {
 	no := false
 	gmcp.AddTool(s, &gmcp.Tool{
 		Name: "trade_plan_record",
-		Description: "Append one virtual trade plan and return the stored row. A plan is a zone, a stop and one to three targets that an author made public at published_at. " +
+		Description: stockPlanRules + "Append one virtual trade plan and return the stored row. A plan is a zone, a stop and one to three targets that an author made public at published_at. " +
 			"The server clock sets created_at; record_mode is live when created_at is at most five minutes after published_at, otherwise retro, computed by the database, never supplied. " +
 			"The server also stores a context snapshot of what was known at published_at (last closed bar's volume against its 20-bar average, funding rate and open interest from AT's market-context read), each value with its source, event time and first-received time, or the reason it is unavailable; a value first received after published_at is stored with backfilled=true. " +
 			"Prices are exact decimal strings. A long's stop is below entry_low and its targets rise above entry_high; a short is the mirror. " +
@@ -108,8 +119,8 @@ func registerTradePlanRecord(s *gmcp.Server, store TradePlanStore, builder planc
 			map[string]*jsonschema.Schema{
 				"author_kind":  enumProp("Who made the plan.", predictions.AuthorOperator, predictions.AuthorClaude, predictions.AuthorAnalyst, predictions.AuthorRule),
 				"author":       {Type: "string", MinLength: intPtr(1), MaxLength: intPtr(predictions.MaxAuthor), Description: "For example 쉽알남 or channel-v1."},
-				"symbol":       strProp("EXCHANGE:TICKER, UPBIT:BTCKRW or BINANCE:BTCUSDT."),
-				"tf":           enumProp("Timeframe of the bars the plan is scored on.", timeframes...),
+				"symbol":       strProp(predictionSymbols),
+				"tf":           enumProp("Timeframe of the bars the plan is scored on. Stocks require 1d.", timeframes...),
 				"side":         enumProp("long or short.", predictions.SideLong, predictions.SideShort),
 				"published_at": rfc3339Prop("When the plan was made public or known; scoring uses only bars that open at or after it."),
 				"source_ref":   {Type: "string", MaxLength: intPtr(predictions.MaxSourceRef), Description: "A URL or document key."},
@@ -133,8 +144,9 @@ func registerTradePlanRecord(s *gmcp.Server, store TradePlanStore, builder planc
 			}),
 		Annotations: &gmcp.ToolAnnotations{DestructiveHint: &no, OpenWorldHint: &no},
 	}, func(ctx context.Context, _ *gmcp.CallToolRequest, in tradePlanRecordIn) (*gmcp.CallToolResult, any, error) {
-		if _, err := parseChartSymbol(in.Symbol); err != nil {
-			return nil, nil, err
+		sym, err := predictionscore.ParsePredictionSymbol(in.Symbol)
+		if err != nil {
+			return nil, nil, toolErr(codeUnsupportedSymbol, predictionSymbols)
 		}
 		published, err := time.Parse(time.RFC3339, in.PublishedAt)
 		if err != nil {
@@ -157,6 +169,15 @@ func registerTradePlanRecord(s *gmcp.Server, store TradePlanStore, builder planc
 		}
 		if err := p.Validate(); err != nil {
 			return nil, nil, predictionStoreError(err)
+		}
+		if market, _ := chartseries.StockRoute(sym.Exchange); market != "" {
+			n := len(tradeplanscore.StockSessions(market, p.PublishedAt, p.ExpiresAt))
+			switch {
+			case n == 0:
+				return nil, nil, toolErr(codeInvalidArgument, "a stock plan needs at least 1 whole regular session")
+			case n > tradeplanscore.MaxStockSessions:
+				return nil, nil, toolErr(codeInvalidArgument, "a stock plan allows at most 260 regular sessions")
+			}
 		}
 		// record_mode is judged at the insert against published_at + LiveWindow, and the
 		// row cannot be corrected afterwards: a slow context fetch must not turn a plan
@@ -195,7 +216,7 @@ type tradePlanListIn struct {
 
 func tradePlanListSchema() *jsonschema.Schema {
 	return closedObject(nil, map[string]*jsonschema.Schema{
-		"symbol":      strProp("EXCHANGE:TICKER filter."),
+		"symbol":      strProp(predictionSymbols),
 		"author_kind": enumProp("Author kind filter.", predictions.AuthorOperator, predictions.AuthorClaude, predictions.AuthorAnalyst, predictions.AuthorRule),
 		"author":      {Type: "string", MaxLength: intPtr(predictions.MaxAuthor), Description: "Author filter."},
 		"record_mode": enumProp("live or retro.", predictions.RecordLive, predictions.RecordRetro),
@@ -206,6 +227,11 @@ func tradePlanListSchema() *jsonschema.Schema {
 }
 
 func (in tradePlanListIn) filter() (predictions.PlanFilter, error) {
+	if in.Symbol != "" {
+		if err := validatePredictionSymbol(in.Symbol); err != nil {
+			return predictions.PlanFilter{}, err
+		}
+	}
 	base, err := predictionListIn{From: in.From, To: in.To, Limit: in.Limit}.filter()
 	if err != nil {
 		return predictions.PlanFilter{}, err
@@ -225,7 +251,7 @@ func registerTradePlanList(s *gmcp.Server, store TradePlanStore) {
 	no := false
 	gmcp.AddTool(s, &gmcp.Tool{
 		Name:        "trade_plan_list",
-		Description: "List stored trade plans, newest first by created_at, with their record_mode, context snapshot and, for a plan with an entry ladder, its levels (ladder: price and weight). from is inclusive and to exclusive, both on created_at. Decimals are strings.",
+		Description: stockPlanRules + "List stored trade plans, newest first by created_at, with their record_mode, context snapshot and, for a plan with an entry ladder, its levels (ladder: price and weight). from is inclusive and to exclusive, both on created_at. Decimals are strings.",
 		InputSchema: tradePlanListSchema(),
 		Annotations: &gmcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: &no},
 	}, func(ctx context.Context, _ *gmcp.CallToolRequest, in tradePlanListIn) (*gmcp.CallToolResult, any, error) {
@@ -249,9 +275,9 @@ type tradePlanScoresOut struct {
 	ContextAggregates []tradeplanscore.Aggregate `json:"context_aggregates"`
 }
 
-func registerTradePlanScores(s *gmcp.Server, store TradePlanStore, retro GetBarsReader, klines KlineReader) {
+func registerTradePlanScores(s *gmcp.Server, store TradePlanStore, retro GetBarsReader, klines KlineReader, stored chartseries.Source) {
 	yes := true
-	var reader predictionscore.Reader
+	reader := predictionscore.Reader{Stored: stored}
 	if retro != nil {
 		reader.AT = retro
 	}
@@ -261,6 +287,7 @@ func registerTradePlanScores(s *gmcp.Server, store TradePlanStore, retro GetBars
 	gmcp.AddTool(s, &gmcp.Tool{
 		Name: "trade_plan_scores",
 		Description: "Score stored trade plans against bars, computed now; nothing is stored. Filters and ordering are those of trade_plan_list. " +
+			stockPlanRules + "Stock bars are scored at the daily end (20:00 KST or US regular close). A missing bar waits up to 24 hours with target_bar_not_stored. " +
 			"Only bars that open at or after published_at are used, up to expires_at or now. state is pending (not filled, not expired), not_triggered (expired without a fill, or voided), open, stopped, target_hit (targets_hit says how many), expired_open (marked to the last close), ambiguous (one bar reached the stop and a target; no R) or unknown (a bar needed before the outcome was decided is missing or only partly covered; never a loss). " +
 			"With touch the entry price is the zone edge (a long's entry_high, a short's entry_low) and the first bar overlapping the zone fills; that bar decides only a stop (alone) or an ambiguity, a target in it is not credited. With close_back the entry price is the close of the first bar, at or after a touch, that closes beyond the zone edge (risk and R are measured from it; a close already at or beyond the first target is no trade), and judging starts with the next bar; reaching the stop after the touch and before that close voids the plan. " +
 			"After the fill a bar that reaches the stop and the next target is ambiguous. R = (exit - entry) / (entry - stop), mirrored for a short; without a partial rule the whole position leaves at the last target, with half_at_t1_then_stop_to_entry half leaves at the first and the rest's stop is the entry price from the next bar on (R is the half-weighted sum). " +
