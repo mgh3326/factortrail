@@ -964,6 +964,10 @@ func TestQuizBoardLastAnsweredAt(t *testing.T) {
 		if got := rows[1]; got.LastAnsweredAt != nil || got.AnsweredItems != 0 || got.Author != "" {
 			t.Errorf("board unanswered summary = %+v", got)
 		}
+		// The board keeps the round of a blinded row, to order its set.
+		if got := rows[1]; got.RoundKey != nil || got.BoardRound != "r1" {
+			t.Errorf("board round = %q with round_key %v, want r1 and none", got.BoardRound, got.RoundKey)
+		}
 	}
 	if !latest.CreatedAt.After(first.CreatedAt) {
 		t.Fatalf("test needs distinct ordered answers: %v, %v", first.CreatedAt, latest.CreatedAt)

@@ -1036,6 +1036,9 @@ type QuizSummary struct {
 	LastAnsweredAt *time.Time           `json:"-"`
 	RevealedAt     *time.Time           `json:"revealed_at"`
 	FirstHitLevels []QuizFirstHitLevels `json:"first_hit_levels,omitempty"`
+	// BoardRound is the round_key of a board row, kept past Blind so the board
+	// can order a set. It is never serialized or shown.
+	BoardRound string `json:"-"`
 }
 
 // QuizFirstHitLevels are declared question prices shown to readers before a

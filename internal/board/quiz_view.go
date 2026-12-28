@@ -40,6 +40,15 @@ var (
 	}
 )
 
+// quizAskText names a field where the page asks for it: a bare R says too
+// little on an empty box.
+func quizAskText(field string) string {
+	if field == "r" {
+		return "손익비(R)"
+	}
+	return quizText(quizFieldText, field)
+}
+
 func quizText(table map[string]string, key string) string {
 	if text, ok := table[key]; ok {
 		return text

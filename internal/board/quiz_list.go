@@ -185,7 +185,7 @@ func buildQuizList(questions []predictions.QuizSummary, p quizListParams) quizLi
 		if tab.Key != p.tab || (p.status != "" && status != p.status) {
 			continue
 		}
-		if tab.Key == "open" && q.ItemCount > 0 && q.AnsweredItems >= q.ItemCount {
+		if tab.Key == "open" && quizFullyAnswered(q) {
 			answered = append(answered, q)
 		} else {
 			main = append(main, q)
@@ -226,22 +226,15 @@ func buildQuizList(questions []predictions.QuizSummary, p quizListParams) quizLi
 		return cmp.Compare(b.ID, a.ID)
 	}
 	slices.SortFunc(answered, byID)
-	slices.SortFunc(main, func(a, b predictions.QuizSummary) int {
-		if p.sort == "todo" {
-			if (a.AnsweredItems > 0) != (b.AnsweredItems > 0) {
-				if a.AnsweredItems > 0 {
-					return -1
-				}
-				return 1
-			}
-			if a.AnsweredItems > 0 {
-				if order := quizAnswerTime(b).Compare(quizAnswerTime(a)); order != 0 {
-					return order
-				}
-			}
-		}
-		return byID(a, b)
-	})
+	var places map[int64]quizPlace
+	if p.sort == "todo" {
+		places = quizPlaces(questions)
+		slices.SortFunc(main, quizTodoCompare)
+		quizOrderSets(main, places)
+		quizOrderSets(answered, places)
+	} else {
+		slices.SortFunc(main, byID)
+	}
 
 	visible := min(p.show, len(main))
 	for _, q := range main[:visible] {
@@ -252,6 +245,9 @@ func buildQuizList(questions []predictions.QuizSummary, p quizListParams) quizLi
 	}
 	if p.recommend && visible > 0 {
 		page.Rows[0].Recommendation = "아직 답하지 않은 가장 새 문제"
+		if place, ok := places[main[0].ID]; ok {
+			page.Rows[0].Recommendation = "순서대로 풀 문제 · " + place.String()
+		}
 		if q := main[0]; q.AnsweredItems > 0 {
 			page.Rows[0].Recommendation = fmt.Sprintf("답하다 만 문제 · %d문항 남음", q.ItemCount-q.AnsweredItems)
 		}

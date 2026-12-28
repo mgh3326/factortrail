@@ -38,7 +38,7 @@ var quizLines = map[[2]string]string{
 	{predictions.QuizNumber, "loss_pct"}:     "손실 비율은 몇 %입니까?",
 	{predictions.QuizNumber, "avg_price"}:    "평균 가격은 얼마입니까?",
 	{predictions.QuizNumber, "planned_loss"}: "계획 손실은 얼마입니까?",
-	{predictions.QuizNumber, "r"}:            "R은 얼마입니까?",
+	{predictions.QuizNumber, "r"}:            "손익비(R)는 얼마입니까?",
 }
 
 func quizLine(item predictions.QuizItemView) string {
@@ -87,7 +87,7 @@ func quizMissing(item predictions.QuizItemView) string {
 	case predictions.QuizLevel:
 		need(a.Price != "", quizText(quizFieldText, item.Ask.Field))
 	case predictions.QuizNumber:
-		need(text() != "", quizText(quizFieldText, item.Ask.Field)+" 값")
+		need(text() != "", quizAskText(item.Ask.Field)+" 값")
 	case predictions.QuizYesNo:
 		var yes *bool
 		need(json.Unmarshal(a.Value, &yes) == nil && yes != nil, "예·아니요 선택")

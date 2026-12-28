@@ -50,7 +50,7 @@ func TestQuizBoardNumberForm(t *testing.T) {
 	for _, want := range []string{
 		`data-kind="number" data-seq="1"`, `data-kind="number" data-seq="2"`,
 		"명목 금액 (USDT)", `<input type="text" name="value" inputmode="decimal" value="">`,
-		"R <input", `1번 · 숫자`, `2번 · 숫자`,
+		"손익비(R) <input", `1번 · 숫자`, `2번 · 숫자`,
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("answer sheet lacks %q", want)

@@ -244,6 +244,7 @@
       // flush saves what is not saved yet and waits for it.
       flush: () => (running || fields(form).toString() !== sent ? save() : Promise.resolve()),
       unsaved: () => state === 'failed' || state === 'incomplete',
+      failed: () => state === 'failed',
       limit: (text) => { limit.textContent = text; limit.hidden = false; },
       clearLimit,
     };
@@ -556,6 +557,20 @@
     else {
       redrawPrices();
       mark();
+    }
+
+    // Leaving by 이전 or 다음 문제 waits for the saves: one queued behind a
+    // running save would go with the page. After a failed save the page stays
+    // once, so its line can be read; the next press leaves.
+    let warned = false;
+    for (const link of sheet.querySelectorAll('.quiz-set-nav a')) {
+      link.addEventListener('click', async (e) => {
+        if (warned || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+        e.preventDefault();
+        await Promise.all(controllers.map((c) => c.flush()));
+        warned = controllers.some((c) => c.failed());
+        if (!warned) window.location.assign(link.getAttribute('href'));
+      });
     }
 
     // A focus change folds or unfolds at once when no press is under way: by
