@@ -11,7 +11,6 @@
   const DIM = 0.18;
   const LABEL_ROW = 15; // between two rows of labels
   const LABEL_MIN = 60; // the least a long label is squeezed to
-  const COLUMN_GAP = 6; // between two columns of labels at a pane edge
   const CONTEXT = 10; // bars kept beside an item's evidence without a focus range
   const PLAN_MARGIN = 12; // slots kept right of a plan's start, so its box shows
   const FILL_STEP = 5000; // to the next fill after one that gained
@@ -36,7 +35,7 @@
   };
   // The colour and dash of each layer's lines, in chip order.
   const LAYER_LOOKS = {
-    structure: ['#4C5866', [2, 3]], neckline: ['#7B4BC4', [6, 3]], ob: ['#7B4BC4', [3, 2]], confirm: ['#8A5A00', [5, 3]],
+    structure: ['#4C5866', [4, 3]], neckline: ['#7B4BC4', [6, 3]], ob: ['#7B4BC4', [3, 2]], confirm: ['#8A5A00', [5, 3]],
   };
   const TAG = 14; // the height of a layer's tag
   const pad = (n) => String(n).padStart(2, '0');
@@ -51,6 +50,8 @@
   }
 
   const group = (s) => String(s).replace(/^(-?\d+)/, (n) => n.replace(/\B(?=(\d{3})+(?!\d))/g, ','));
+
+  const tagPrice = (price) => group(String(price).replace(/(\.\d*?[1-9])0+$|\.0+$/, '$1'));
 
   function alpha(hex, a) {
     const m = /^#([0-9a-f]{6})$/i.exec(hex);
@@ -412,13 +413,14 @@
     ctx.font = '11px sans-serif';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    for (const {text, color, left, y} of tags) {
+    for (const {text, color, left, y, box} of tags) {
       const width = Math.min(view.width, Math.ceil(ctx.measureText?.(text)?.width || text.length * 11) + 6);
       const x = Math.max(0, Math.min(left, view.width - width));
-      const at = Math.max(0, Math.min(view.height - TAG, y - TAG / 2));
+      const at = box ? Math.max(0, Math.min(view.height - TAG, y)) : y >= TAG + 2 ? y - TAG - 2 : y + 2;
       for (const row of [0, 1, -1, 2, -2, 3, -3]) {
         const top = at + row * TAG;
         if (top < 0 || top + TAG > view.height) continue;
+        if (!box && top < y && y < top + TAG) continue;
         if (taken.some((o) => x < o.right && o.left < x + width && top < o.top + TAG && o.top < top + TAG)) continue;
         taken.push({left: x, right: x + width, top});
         ctx.fillStyle = '#fff';
@@ -436,16 +438,19 @@
   function paintLayers(ctx, layers, bars, view) {
     const tags = [];
     ctx.save();
-    ctx.lineWidth = 1;
     for (const [name, [color, dash]] of Object.entries(LAYER_LOOKS)) {
+      const structure = name === 'structure';
+      ctx.lineWidth = structure ? 1.5 : 1;
       for (const item of layers[name] || []) {
         // The confirm line has no time: it spans the pane, as does what starts
         // before the first loaded bar.
         let left = 0;
+        let pivot = null;
         if (name !== 'confirm' && !(item.t < bars[0]?.t)) {
           const x = view.x(item.t);
           if (x == null) continue;
-          left = x - view.half;
+          left = structure ? x : x - view.half;
+          if (structure && x >= 0) pivot = x;
         }
         if (left >= view.width) continue;
         ctx.strokeStyle = color;
@@ -461,7 +466,7 @@
           ctx.fillStyle = alpha(color, 0.08);
           ctx.fillRect(left, high, view.width - left, height);
           ctx.strokeRect(left, high, view.width - left, height);
-          y = high + TAG / 2;
+          y = high;
         } else {
           y = view.y(Number(item.price));
           if (y == null || y < 0 || y >= view.height) continue;
@@ -469,8 +474,15 @@
           ctx.moveTo(left, y);
           ctx.lineTo(view.width, y);
           ctx.stroke();
+          if (pivot != null) {
+            ctx.fillStyle = color;
+            ctx.beginPath();
+            ctx.arc(pivot, y, 2.5, 0, Math.PI * 2);
+            ctx.fill();
+          }
         }
-        tags.push({text: item.label, color, left, y});
+        const text = structure ? item.label + ' ' + tagPrice(item.price) : item.label;
+        tags.push({text, color, left, y, box: name === 'ob'});
       }
     }
     paintTags(ctx, tags, view);
@@ -564,123 +576,13 @@
     };
   }
 
-  // Reference prices share columns of baselines, starting at the right.
-  function edgeSlots(top, bottom) {
-    const columns = [];
-    const rows = Math.max(1, Math.floor((bottom - top + 1) / LABEL_ROW) + 1);
-    // In-range labels take the closest baseline between their price neighbors.
-    const capacity = Math.max(1, Math.floor((bottom - top) / LABEL_ROW) + 1);
-    const takeInRange = (line) => {
-      for (let column = 0; ; column++) {
-        const taken = (columns[column] ??= []);
-        let first = top;
-        let last = bottom;
-        for (const other of taken) {
-          if (other.line <= line) first = Math.max(first, other.y + LABEL_ROW);
-          else last = Math.min(last, other.y - LABEL_ROW);
-        }
-        if (first <= last) {
-          const y = Math.max(first, Math.min(last, line - 4));
-          taken.push({line, y});
-          return {column, y};
-        }
-      }
-    };
-    const take = (first, step) => {
-      for (let at = 0; ; at++) {
-        const taken = (columns[at] ??= []);
-        for (let row = 0; row < rows; row++) {
-          const y = first + step * row;
-          if (taken.every((other) => Math.abs(other.y - y) >= LABEL_ROW - 1)) { // a line of text is 14 px
-            taken.push({y});
-            return {column: at, y};
-          }
-        }
-      }
-    };
-    // placeInRange gives in-range labels their baselines: price order, a row
-    // apart, one column while they fit, then the next column.
-    const placeInRange = (lines) => {
-      if (lines.length <= capacity) {
-        const placed = lines.map((line) => takeInRange(line));
-        if (placed.every((place) => place.column === 0)) return placed;
-        columns.length = 0;
-      }
-      const order = lines.map((line, i) => ({line, i})).sort((a, b) => a.line - b.line || a.i - b.i);
-      const places = new Array(lines.length);
-      for (let start = 0; start < order.length; start += capacity) {
-        const column = start / capacity;
-        const taken = (columns[column] ??= []);
-        const chunk = order.slice(start, start + capacity);
-        let previous = null;
-        chunk.forEach(({line, i}, j) => {
-          const lower = j === 0 ? top : previous + LABEL_ROW;
-          const upper = bottom - (chunk.length - 1 - j) * LABEL_ROW;
-          const y = Math.max(lower, Math.min(upper, line - 4));
-          previous = y;
-          taken.push({line, y});
-          places[i] = {column, y};
-        });
-      }
-      return places;
-    };
-    return {placeInRange, take, count: () => columns.length};
-  }
-
-  // paintFocus shades an item's public bars and draws its reference prices;
-  // those above the range start their rows top pixels down.
-  function paintFocus(ctx, focus, bars, view, c, top) {
-    if (!focus) return;
+  function paintFocus(ctx, bars, view, c) {
+    if (!bars.length) return;
+    const left = view.x(bars[0].t) - view.half;
+    const right = view.x(bars[bars.length - 1].t) + view.half;
     ctx.save();
-    if (bars.length) {
-      const left = view.x(bars[0].t) - view.half;
-      const right = view.x(bars[bars.length - 1].t) + view.half;
-      ctx.fillStyle = alpha(c.muted, 0.15);
-      ctx.fillRect(left, 0, right - left, view.height);
-    }
-    ctx.strokeStyle = c.muted;
-    ctx.fillStyle = c.ink;
-    ctx.setLineDash([3, 4]);
-    ctx.font = view.font;
-    ctx.textAlign = 'right';
-    // The farthest first, so the rows at an edge read in price order.
-    const far = (p) => Math.abs(p.y - view.height / 2);
-    const prices = (focus.prices || []).map((price) => ({price, y: view.y(Number(price))}))
-      .filter((p) => p.y != null).sort((a, b) => far(b) - far(a));
-    const first = top + 13;
-    const last = view.height - 4;
-    const slots = edgeSlots(first, last);
-    const labels = [];
-    const edge = [];
-    const inRange = [];
-    for (const {price, y} of prices) {
-      // A price outside the shown range stays at that edge, with an arrow.
-      const arrow = y < 0 ? '↑ ' : y >= view.height ? '↓ ' : '';
-      const line = arrow ? Math.max(0.5, Math.min(view.height - 0.5, y)) : y;
-      const text = arrow + '기준가 ' + group(price);
-      ctx.beginPath();
-      ctx.moveTo(0, line);
-      ctx.lineTo(view.width, line);
-      ctx.stroke();
-      if (arrow) edge.push({text, above: y < 0});
-      else if (first <= last) inRange.push({text, line: y});
-    }
-    if (inRange.length) {
-      const places = slots.placeInRange(inRange.map((label) => label.line));
-      inRange.forEach((label, i) => labels.push({text: label.text, ...places[i]}));
-    }
-    for (const {text, above} of edge) {
-      labels.push({text, ...slots.take(above ? first : last, above ? LABEL_ROW : -LABEL_ROW)});
-    }
-    // More than one column shares the pane's width; a longer label is squeezed.
-    const columns = slots.count();
-    const widest = Math.max(0, ...labels.map((label) => ctx.measureText?.(label.text)?.width || label.text.length * 12));
-    const wide = Math.min(widest, (view.width - 8 - COLUMN_GAP * (columns - 1)) / columns);
-    for (const {text, column, y} of labels) {
-      const x = view.width - 4 - column * (wide + COLUMN_GAP);
-      if (columns > 1) ctx.fillText(text, x, y, wide);
-      else ctx.fillText(text, x, y);
-    }
+    ctx.fillStyle = alpha(c.muted, 0.15);
+    ctx.fillRect(left, 0, right - left, view.height);
     ctx.restore();
   }
 
@@ -695,12 +597,12 @@
     const makeTag = (row) => {
       const tag = document.createElement('span');
       tag.className = 'quiz-axis-tag';
+      if (row.reference) tag.classList.add('quiz-axis-reference');
       if (row.mine) tag.classList.add('quiz-axis-mine');
       tag.style.setProperty('--label-color', row.color);
       if (row.dim) tag.style.opacity = DIM;
       if (row.edge) tag.dataset.edge = row.edge;
-      const price = group(String(row.price).replace(/(\.\d*?[1-9])0+$|\.0+$/, '$1'));
-      tag.textContent = row.evidence ? row.name : row.name + ' ' + price;
+      tag.textContent = row.evidence ? row.name : row.name + ' ' + tagPrice(row.price);
       axis.append(tag);
       return tag;
     };
@@ -814,7 +716,7 @@
       up: css('--up', '#ef5350'), down: css('--down', '#2962ff'), muted: css('--muted', '#888888'),
       border: css('--border', '#444444'), panel: css('--panel', '#111111'), hit: css('--hit', '#26a69a'),
       miss: css('--miss', '#ff9800'), accent: css('--accent', '#9cb8ff'), drawn: css('--drawn', '#ffd24d'),
-      ink: css('--ink', '#f0f4fa'),
+      teal: css('--teal', '#0e6a60'), ink: css('--ink', '#f0f4fa'),
     };
     const phone = Boolean(window.matchMedia && window.matchMedia('(max-width: 599.98px)').matches);
     const fontSize = window.matchMedia?.('(min-width: 1000px)').matches ? 13 : 12;
@@ -861,8 +763,9 @@
       const evidence = activeSpots().filter((s) => s.price && !(s.shape === 'bar' && beforeChart(s, data.bars)) && spotX(s, data.bars, at) != null).map((s) => ({
         name: String(s.n), price: s.price, color: spotColor(s, c), evidence: true, dim: selected != null && selected !== s.n,
       }));
+      const references = (focus?.prices || []).map((price) => ({name: '기준가', price, color: c.teal, reference: true}));
       const rows = [];
-      for (const line of [...mine, ...live, ...key, ...stops, ...evidence]) {
+      for (const line of [...references, ...mine, ...live, ...key, ...stops, ...evidence]) {
         const y = at.y(Number(line.price));
         if (y == null || !Number.isFinite(y)) continue;
         const edge = y < 0 ? '↑' : y >= at.height ? '↓' : '';
@@ -870,8 +773,8 @@
         if (!line.evidence) {
           ctx.save();
           ctx.strokeStyle = line.color;
-          ctx.globalAlpha = line.mine ? 0.45 : 0.9;
-          ctx.setLineDash(line.mine ? [3, 4] : [5, 3]);
+          ctx.globalAlpha = line.reference ? 1 : line.mine ? 0.45 : 0.9;
+          ctx.setLineDash(line.mine || line.reference ? [3, 4] : [5, 3]);
           ctx.beginPath();
           ctx.moveTo(0, coord);
           ctx.lineTo(at.width, coord);
@@ -899,7 +802,7 @@
             const boundary = boundaryAt(data.cutoff_t, at);
             // First, so every line and mark of the question stays on top.
             paintLayers(ctx, overlays.shown(), data.bars, at);
-            paintFocus(ctx, focus, focusBars, at, c, boundary == null ? 0 : LABEL_ROW);
+            paintFocus(ctx, focusBars, at, c);
             paintPlans(ctx, matching(plans), chosen ? chosen.item : null, at, c);
             paintBar(ctx, at);
             drawPrices(ctx, at);

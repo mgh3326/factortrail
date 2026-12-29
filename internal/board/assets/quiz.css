@@ -94,7 +94,7 @@ body.quiz-page {
 .quiz-left { display: contents; }
 .quiz-side { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .quiz-page .quiz-chart { padding: 6px 10px 4px; border-radius: 16px; }
-.quiz-page .quiz-chart-canvas { height: 188px; }
+.quiz-page .quiz-chart-canvas { height: 287px; }
 .quiz-page .quiz-focus-items { padding: 0 0 4px; }
 .quiz-page .quiz-focus-item[aria-pressed="true"] { color: #fff; background: var(--ink); border-color: var(--ink); }
 .quiz-page .chart-attribution { margin: 0; font-size: 12px; line-height: 1.3; text-align: right; }
@@ -324,6 +324,8 @@ body.quiz-page {
   html:has(> body.quiz-page) { scroll-padding-bottom: var(--quiz-bar-height, 0px); }
   .quiz-page main { padding-bottom: max(110px, var(--quiz-bar-height, 0px)); }
   .quiz-page.quiz-price-focus .quiz-chart-canvas { height: 120px; }
+  /* Eight reference rows fit in the 92px pane above the time scale. */
+  .quiz-price-focus .quiz-axis-reference { font-size: 11px; line-height: 11px; letter-spacing: -0.5px; white-space: nowrap; }
   .quiz-price-focus .quiz-prompt,
   .quiz-price-focus .quiz-line,
   .quiz-price-focus .quiz-bar-info,
