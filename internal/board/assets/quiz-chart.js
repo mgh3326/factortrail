@@ -36,7 +36,7 @@
   };
   // The colour and dash of each layer's lines, in chip order.
   const LAYER_LOOKS = {
-    structure: ['#4C5866', [2, 3]], neckline: ['#7B4BC4', [6, 3]], ob: ['#7B4BC4', [3, 2]], confirm: ['#8A5A00', [5, 3]],
+    structure: ['#4C5866', [4, 3]], neckline: ['#7B4BC4', [6, 3]], ob: ['#7B4BC4', [3, 2]], confirm: ['#8A5A00', [5, 3]],
   };
   const TAG = 14; // the height of a layer's tag
   const pad = (n) => String(n).padStart(2, '0');
@@ -51,6 +51,8 @@
   }
 
   const group = (s) => String(s).replace(/^(-?\d+)/, (n) => n.replace(/\B(?=(\d{3})+(?!\d))/g, ','));
+
+  const tagPrice = (price) => group(String(price).replace(/(\.\d*?[1-9])0+$|\.0+$/, '$1'));
 
   function alpha(hex, a) {
     const m = /^#([0-9a-f]{6})$/i.exec(hex);
@@ -412,13 +414,14 @@
     ctx.font = '11px sans-serif';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    for (const {text, color, left, y} of tags) {
+    for (const {text, color, left, y, box} of tags) {
       const width = Math.min(view.width, Math.ceil(ctx.measureText?.(text)?.width || text.length * 11) + 6);
       const x = Math.max(0, Math.min(left, view.width - width));
-      const at = Math.max(0, Math.min(view.height - TAG, y - TAG / 2));
+      const at = box ? Math.max(0, Math.min(view.height - TAG, y)) : y >= TAG + 2 ? y - TAG - 2 : y + 2;
       for (const row of [0, 1, -1, 2, -2, 3, -3]) {
         const top = at + row * TAG;
         if (top < 0 || top + TAG > view.height) continue;
+        if (!box && top < y && y < top + TAG) continue;
         if (taken.some((o) => x < o.right && o.left < x + width && top < o.top + TAG && o.top < top + TAG)) continue;
         taken.push({left: x, right: x + width, top});
         ctx.fillStyle = '#fff';
@@ -436,16 +439,19 @@
   function paintLayers(ctx, layers, bars, view) {
     const tags = [];
     ctx.save();
-    ctx.lineWidth = 1;
     for (const [name, [color, dash]] of Object.entries(LAYER_LOOKS)) {
+      const structure = name === 'structure';
+      ctx.lineWidth = structure ? 1.5 : 1;
       for (const item of layers[name] || []) {
         // The confirm line has no time: it spans the pane, as does what starts
         // before the first loaded bar.
         let left = 0;
+        let pivot = null;
         if (name !== 'confirm' && !(item.t < bars[0]?.t)) {
           const x = view.x(item.t);
           if (x == null) continue;
-          left = x - view.half;
+          left = structure ? x : x - view.half;
+          if (structure && x >= 0) pivot = x;
         }
         if (left >= view.width) continue;
         ctx.strokeStyle = color;
@@ -461,7 +467,7 @@
           ctx.fillStyle = alpha(color, 0.08);
           ctx.fillRect(left, high, view.width - left, height);
           ctx.strokeRect(left, high, view.width - left, height);
-          y = high + TAG / 2;
+          y = high;
         } else {
           y = view.y(Number(item.price));
           if (y == null || y < 0 || y >= view.height) continue;
@@ -469,8 +475,15 @@
           ctx.moveTo(left, y);
           ctx.lineTo(view.width, y);
           ctx.stroke();
+          if (pivot != null) {
+            ctx.fillStyle = color;
+            ctx.beginPath();
+            ctx.arc(pivot, y, 2.5, 0, Math.PI * 2);
+            ctx.fill();
+          }
         }
-        tags.push({text: item.label, color, left, y});
+        const text = structure ? item.label + ' ' + tagPrice(item.price) : item.label;
+        tags.push({text, color, left, y, box: name === 'ob'});
       }
     }
     paintTags(ctx, tags, view);
@@ -699,7 +712,7 @@
       tag.style.setProperty('--label-color', row.color);
       if (row.dim) tag.style.opacity = DIM;
       if (row.edge) tag.dataset.edge = row.edge;
-      const price = group(String(row.price).replace(/(\.\d*?[1-9])0+$|\.0+$/, '$1'));
+      const price = tagPrice(row.price);
       tag.textContent = row.evidence ? row.name : row.name + ' ' + price;
       axis.append(tag);
       return tag;

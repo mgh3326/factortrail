@@ -1410,7 +1410,7 @@ window.fetch = (url, options) => {
 const written = [];
 const fill = CanvasRenderingContext2D.prototype.fillText;
 CanvasRenderingContext2D.prototype.fillText = function (text, x, y, ...max) {
-  const tag = ['직전 고점', '고점', '직전 저점', '저점', '넥라인', '오더 블록', '확인선'].includes(String(text));
+  const tag = ['직전 고점 112', '고점 109', '직전 저점 96', '저점 99', '넥라인', '오더 블록', '확인선'].includes(String(text));
   if (tag) {
     const width = Math.min(this.measureText(text).width, max[0] ?? Infinity);
     written.push({text, left: x, right: x + width, top: y - 7, bottom: y + 7, font: this.font,
@@ -1468,9 +1468,9 @@ const check = async (least) => {
   }
   return drawn;
 };
-const open = await check(['직전 고점', '고점', '직전 저점', '저점', '넥라인', '오더 블록', '확인선']);
+const open = await check(['직전 고점 112', '고점 109', '직전 저점 96', '저점 99', '넥라인', '오더 블록', '확인선']);
 // From left of the view, and from before the first bar, a tag stands at the edge.
-for (const name of ['고점', '저점']) {
+for (const name of ['고점 109', '저점 99']) {
   expect(open.find((t) => t.text === name).left === 3, name + ' is not at the left edge: ' + open.find((t) => t.text === name).left);
 }
 

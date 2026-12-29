@@ -1491,7 +1491,7 @@ const CHIPS = [["structure", "구조"], ["neckline", "넥라인"], ["ob", "오�
 const UNREAD = "기준을 읽지 못했습니다. 칩을 다시 누르면 새로 요청합니다.";
 
 // lists is an answer of GET /quiz/{id}/layers. On the fake chart its structure
-// line is at y 200 from x 40, the neckline at 220 from 60, the box 140 to 160
+// line is at y 200 from x 50, the neckline at 220 from 60, the box 140 to 160
 // from 80 and the confirm line at 100.
 const lists = (more = {}, reason = "") => ({reason, layers: {
   structure: [{label: "직전 고점", price: "100", t: 2 * HOUR}],
@@ -1541,7 +1541,7 @@ const tags = (ops) => ops.flatMap((o, i) => {
 const apart = (all) => all.every((a, i) => all.slice(i + 1).every((b) =>
   a.left + a.width <= b.left || b.left + b.width <= a.left || a.top + a.height <= b.top || b.top + b.height <= a.top));
 
-const STRUCTURE = "#4C5866,2 3,40,200,300,200";
+const STRUCTURE = "#4C5866,4 3,50,200,300,200";
 const NECKLINE = "#7B4BC4,6 3,60,220,300,220";
 const BLOCK = "#7B4BC4,3 2,box,80,140,220,20";
 const CONFIRM = "#8A5A00,5 3,0,100,300,100";
@@ -1674,14 +1674,25 @@ test("layer lines start at their bar, the confirm line spans the pane and the bo
   const {page} = drawn(lists());
   const ops = paint(page.made);
   assert.deepEqual(strokes(ops), [STRUCTURE, NECKLINE, BLOCK, CONFIRM]);
+  assert.deepEqual(ops.filter((o) => o.op === "stroke" || o.op === "strokeRect").map((o) => o.lineWidth), [1.5, 1, 1, 1]);
+  assert.deepEqual(ops.filter((o) => o.op === "arc").map((o) => o.args), [[50, 200, 2.5, 0, 2 * Math.PI]]);
+  assert.equal(ops.find((o) => o.op === "fill").fillStyle, "#4C5866");
   assert.deepEqual(rects(ops, "rgba(123,75,196,").map((o) => [o.args.join(), o.fillStyle]),
     [["80,140,220,20", "rgba(123,75,196,0.08)"]]);
   assert.deepEqual(tags(ops).map((t) => [t.text, t.color, t.left, t.top, t.height]), [
-    ["직전 고점", "#4C5866", 40, 193, 14], ["넥라인", "#7B4BC4", 60, 213, 14],
-    ["오더 블록", "#7B4BC4", 80, 140, 14], ["확인선", "#8A5A00", 0, 93, 14],
+    ["직전 고점 100", "#4C5866", 50, 184, 14], ["넥라인", "#7B4BC4", 60, 204, 14],
+    ["오더 블록", "#7B4BC4", 80, 140, 14], ["확인선", "#8A5A00", 0, 84, 14],
   ]);
   assert.ok(tags(ops).every((t) => parseFloat(t.font) >= 11), "tag text under 11px");
   assert.equal(page.axis.children.length, 0, "a layer takes an axis label");
+});
+
+test("a structure tag formats its price and stands below a line at the top", () => {
+  const {page} = drawn(lists({structure: [{label: "직전 고점", price: "50419.29000000", t: 2 * HOUR}]}),
+    plain, {y: (p) => p === 50419.29 ? 0 : 400 - 2 * p});
+  const [tag] = tags(paint(page.made));
+  assert.equal(tag.text, "직전 고점 50,419.29");
+  assert.equal(tag.top, 2);
 });
 
 test("a line from before the first loaded bar starts at the left edge", () => {
@@ -1691,12 +1702,14 @@ test("a line from before the first loaded bar starts at the left edge", () => {
     ob: [{label: "오더 블록", top: "130", bottom: "120", t: -HOUR}],
     confirm: [],
   }));
-  assert.deepEqual(strokes(paint(early.page.made)), ["#4C5866,2 3,0,200,300,200", "#7B4BC4,3 2,box,0,140,300,20"]);
+  assert.ok(!paint(early.page.made).some((o) => o.op === "arc"));
+  assert.deepEqual(strokes(paint(early.page.made)), ["#4C5866,4 3,0,200,300,200", "#7B4BC4,3 2,box,0,140,300,20"]);
   // Panned past its bar, a line still spans the pane and its tag stays in it.
   const {page} = drawn(lists({neckline: [], ob: [], confirm: []}));
   page.made.offset = -100;
   const ops = paint(page.made);
-  assert.deepEqual(strokes(ops), ["#4C5866,2 3,-60,200,300,200"]);
+  assert.ok(!ops.some((o) => o.op === "arc"));
+  assert.deepEqual(strokes(ops), ["#4C5866,4 3,-50,200,300,200"]);
   assert.deepEqual(tags(ops).map((t) => t.left), [0]);
   // Panned so that the bar is right of the pane, nothing of it is drawn.
   page.made.offset = 400;
@@ -1742,7 +1755,7 @@ test("tags never overlap: a later one moves up or down, or is left out", () => {
   assert.ok(tags(low).every((t) => t.top >= 0 && t.top + t.height <= 50), JSON.stringify(tags(low)));
   // At the right edge a tag stays inside the pane.
   const edge = paint(drawn(lists({structure: [{label: "직전 고점", price: "100", t: 9 * HOUR}]})).page.made, {measure: (text) => text.length * 30});
-  assert.deepEqual(tags(edge).filter((t) => t.text === "직전 고점").map((t) => t.left + t.width), [300]);
+  assert.deepEqual(tags(edge).filter((t) => t.text === "직전 고점 100").map((t) => t.left + t.width), [300]);
 });
 
 test("the layers lie under the answer lines, the picked bars and the cutoff", () => {
