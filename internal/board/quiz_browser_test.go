@@ -22,7 +22,8 @@ import (
 // reveal (hk 10041), with a choice pressed while a save lands, with the phone
 // chart folded over many reference prices (hk 10100), with the chart held
 // back while the page is used (hk 10243), with the longest item questions
-// and hints opened (hk 10324), and with every structure chip on (hk 10755).
+// and hints opened (hk 10324), with every structure chip on (hk 10755), and
+// with typed prices and a number crowding the folded axis (hk 11616).
 func TestQuizQuestionPageInBrowser(t *testing.T) {
 	chrome := testBrowser(t)
 	for _, size := range []struct{ width, height int }{{360, 740}, {390, 844}, {600, 900}, {1280, 900}, {1440, 900}} {
@@ -34,6 +35,7 @@ func TestQuizQuestionPageInBrowser(t *testing.T) {
 		if size.width < 600 { // only a phone folds the chart
 			probes["answer-controls"] = quizProbeAnswerControls
 			probes["folded"] = quizProbeFolded
+			probes["crowded"] = quizProbeCrowded
 		}
 		if size.width == 390 || size.width == 1280 {
 			probes["dates"] = quizProbeDates
@@ -62,6 +64,8 @@ func TestQuizQuestionPageInBrowser(t *testing.T) {
 					store.detail = quizTwoStops()
 				case "folded":
 					store.detail = quizEdgePrices()
+				case "crowded":
+					store.detail = quizCrowdedPrices()
 				case "hints":
 					store.detail = quizLongText()
 				case "hints-after":
@@ -74,6 +78,9 @@ func TestQuizQuestionPageInBrowser(t *testing.T) {
 					}}
 				}
 				bars := quizBrowserBars{}
+				if name == "crowded" { // nine-digit prices leave no room beside a price tag
+					bars.unit = quizCrowdedUnit
+				}
 				if name == "held" { // one missing bar gives the chart a note to show
 					bars.gap = quizCutoff.Add(-5 * time.Hour)
 				}
@@ -292,9 +299,29 @@ func quizEdgePrices() predictions.QuizDetail {
 	return d
 }
 
+// quizCrowdedUnit scales the browser bars to nine-digit prices.
+const quizCrowdedUnit = 1_500_000
+
+// quizCrowdedPrices has one plan with eight reference prices inside the bars'
+// range.
+func quizCrowdedPrices() predictions.QuizDetail {
+	d := quizAllKinds()
+	d.Items = []predictions.QuizItemRow{d.Items[2]}
+	d.Items[0].Seq = 1
+	var prices []string
+	for _, level := range []int{96, 98, 101, 104, 106, 108, 110, 112} {
+		prices = append(prices, strconv.Itoa(level*quizCrowdedUnit))
+	}
+	d.Items[0].Focus = &predictions.QuizFocus{From: quizCutoff.Add(-24 * time.Hour), Until: quizCutoff.Add(-time.Hour), ReferencePrices: prices}
+	return d
+}
+
 // Use plausible OHLC ranges so the evidence and key prices are visible
 // together in the real browser.
-type quizBrowserBars struct{ gap time.Time } // the hour that is not stored
+type quizBrowserBars struct {
+	gap  time.Time // the hour that is not stored
+	unit int       // multiplies every price; 0 is 1
+}
 
 func (b quizBrowserBars) Bars(_ context.Context, q chartapi.Query) (chartapi.Response, error) {
 	var out chartapi.Response
@@ -309,8 +336,9 @@ func (b quizBrowserBars) Bars(_ context.Context, q chartapi.Query) (chartapi.Res
 		if hour%3 == 0 {
 			open, close = close, open
 		}
+		price := func(p int) string { return strconv.Itoa(p * max(b.unit, 1)) }
 		out.Bars = append(out.Bars, chartapi.BarStatus{Time: at, Status: chartapi.StatusConfirmed, Bar: &chartapi.Bar{
-			Open: strconv.Itoa(open), Close: strconv.Itoa(close), Low: strconv.Itoa(level - 1), High: strconv.Itoa(level + 3), Volume: "1",
+			Open: price(open), Close: price(close), Low: price(level - 1), High: price(level + 3), Volume: "1",
 		}})
 	}
 	return out, nil
@@ -326,6 +354,9 @@ func runQuizBrowserProbe(t *testing.T, chrome string, h http.Handler, width, hei
 		";\nasync function probe() {" + probe + "}"
 	if probe == quizProbeDates {
 		script += quizProbeDatesSetup
+	}
+	if probe == quizProbeCrowded {
+		script += quizProbeCrowdedSetup
 	}
 	if status {
 		script += quizProbeChartStatusSetup
@@ -782,6 +813,66 @@ for (const [seq, arrow] of [['1', '↑'], ['2', '↓']]) {
     }
   }
 }
+`
+
+// A chart sends evidence only after the reveal, when nothing is typed: the
+// crowded case adds one evidence price to the chart's answer.
+const quizProbeCrowdedSetup = `
+const realFetch = window.fetch;
+window.fetch = async (url, options) => {
+  const response = await realFetch(url, options);
+  if (typeof url !== 'string' || !url.startsWith('/quiz/9/chart?')) return response;
+  const reply = await response.json();
+  reply.chart.spots = [{n: 1, item: 1, shape: 'line', kind: 'level', t: reply.chart.bars.at(-1).t, price: '169500000'}];
+  return new Response(JSON.stringify(reply), {status: response.status});
+};
+`
+
+// The folded chart's 92 px pane cannot hold four typed prices and eight
+// reference tags: the typed prices and the number stay, reference tags give
+// way, and every reference line is still drawn.
+const quizProbeCrowded = `
+let y;
+const lines = new Set();
+const {moveTo, stroke} = CanvasRenderingContext2D.prototype;
+CanvasRenderingContext2D.prototype.moveTo = function (x, at) { y = at; return moveTo.call(this, x, at); };
+CanvasRenderingContext2D.prototype.stroke = function (...args) {
+  if (this.strokeStyle === '#0e6a60' && this.getLineDash().join() === '3,4') lines.add(y);
+  return stroke.apply(this, args);
+};
+const axis = one('.quiz-axis-labels');
+const twoFrames = () => renderedTag(axis, () => true, 'two frames');
+one('.quiz-step[data-step="1"]').click();
+const field = (name) => one('.quiz-slot[data-seq="1"] input[name="' + name + '"]');
+field('entry').focus();
+for (const [name, value] of [['entry', '145500000'], ['stop', '142500000'], ['tp1', '148500000'], ['tp2', '171000000']]) {
+  field(name).value = value;
+  field(name).dispatchEvent(new Event('input', {bubbles: true}));
+}
+expect(one('.quiz-chart-canvas').clientHeight === 120, 'chart is not folded: ' + one('.quiz-chart-canvas').clientHeight);
+await renderedTag(axis, () => all('.quiz-axis-tag').find((tag) => tag.textContent.includes('171,000,000')), 'the typed price');
+await twoFrames(); // the resize draws on the frame after it
+lines.clear();
+one('.quiz-spots').quizRedraw();
+await twoFrames();
+const pane = axis.getBoundingClientRect();
+const bottom = one('.quiz-chart-canvas tr:last-child').getBoundingClientRect().top;
+const tags = all('.quiz-axis-tag').map((tag) => ({text: tag.textContent, box: tag.getBoundingClientRect()}));
+const seen = () => tags.map(({text, box}) => text + ' ' + Math.round(box.top - pane.top) + '..' + Math.round(box.bottom - pane.top)).join(', ');
+for (const text of ['진입 145,500,000', '손절 142,500,000', '1차 148,500,000', '2차 171,000,000', '1']) {
+  expect(tags.some((tag) => tag.text === text), 'missing ' + text + ': ' + seen());
+}
+const references = tags.filter((tag) => tag.text.startsWith('기준가 ')).length;
+expect(references >= 1 && references < 8, references + ' reference tags: ' + seen());
+for (const [i, a] of tags.entries()) {
+  expect(a.box.top >= pane.top && a.box.bottom <= bottom && a.box.left >= pane.left && a.box.right <= pane.right,
+    a.text + ' leaves the ' + Math.round(bottom - pane.top) + 'px pane: ' + seen());
+  for (const b of tags.slice(i + 1)) {
+    expect(!(a.box.left < b.box.right && b.box.left < a.box.right && a.box.top < b.box.bottom && b.box.top < a.box.bottom),
+      a.text + ' covers ' + b.text + ': ' + seen());
+  }
+}
+expect(lines.size === 8, 'reference lines ' + Array.from(lines).map(Math.round));
 `
 
 // With the chart held back, the page is read and an answer is saved. The chart

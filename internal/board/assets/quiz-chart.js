@@ -38,6 +38,7 @@
     structure: ['#4C5866', [4, 3]], neckline: ['#7B4BC4', [6, 3]], ob: ['#7B4BC4', [3, 2]], confirm: ['#8A5A00', [5, 3]],
   };
   const TAG = 14; // the height of a layer's tag
+  const EDGE_ARROW = 12; // how far a price tag's edge arrow sticks out to its left
   const pad = (n) => String(n).padStart(2, '0');
 
   // Stored US daily opens carry the trading date in UTC. KRX uses Seoul.
@@ -586,7 +587,9 @@
     ctx.restore();
   }
 
-  // Place labels on the price axis in price order, keeping their rows disjoint.
+  // placeAxisLabels puts the tags on the price axis. The price tags of the
+  // reader and of the key come first, in price order with disjoint rows, then
+  // the evidence numbers, and the reference tags last: they give way.
   function placeAxisLabels(axis, rows, at, width) {
     const signature = JSON.stringify([rows, at.height, at.width, width]);
     if (axis.dataset.layout === signature) return;
@@ -606,11 +609,12 @@
       axis.append(tag);
       return tag;
     };
-    const prices = rows.filter((row) => !row.evidence).map((row) => {
+    const tags = rows.filter((row) => !row.evidence).map((row) => {
       const tag = makeTag(row);
       const {height, width} = tag.getBoundingClientRect();
-      return {tag, coord: row.coord, height: Math.ceil(height), width};
+      return {tag, row, coord: row.coord, height: Math.ceil(height), width};
     });
+    const prices = tags.filter(({row}) => !row.reference);
     let bottom = 0;
     for (const label of prices) {
       label.top = Math.max(bottom, label.coord - label.height / 2);
@@ -645,7 +649,32 @@
         tag.remove();
       } else {
         tag.style.top = top + 'px';
-        occupied.push({top, height});
+        occupied.push({top, height, width});
+      }
+    }
+
+    // A reference tag takes the free row nearest its price. With none it is not
+    // drawn; its line stays on the pane. In the shown range first, then nearest
+    // the pane's middle, then the higher price.
+    const references = tags.filter(({row}) => row.reference).sort((a, b) =>
+      Number(Boolean(a.row.edge)) - Number(Boolean(b.row.edge)) || a.row.away - b.row.away ||
+      Number(b.row.price) - Number(a.row.price));
+    const taken = [...prices];
+    for (const label of references) {
+      const reach = label.width + (label.row.edge ? EDGE_ARROW : 0);
+      // As above, a number and a price tag that fit side by side may share a row.
+      const obstacles = [...taken, ...occupied.filter((number) => number.width + reach + 2 > axisWidth)];
+      const limit = at.height - label.height;
+      const desired = Math.max(0, Math.min(limit, label.coord - label.height / 2));
+      // The nearest free row is the wanted one or touches a tag.
+      const [top] = [desired, ...obstacles.flatMap((o) => [o.top + o.height, o.top - label.height])]
+        .filter((y) => y >= 0 && y <= limit && obstacles.every((o) => y <= o.top - label.height || y >= o.top + o.height))
+        .sort((a, b) => Math.abs(a - desired) - Math.abs(b - desired) || b - a);
+      if (top === undefined) {
+        label.tag.remove();
+      } else {
+        label.tag.style.top = top + 'px';
+        taken.push({top, height: label.height});
       }
     }
   }
@@ -781,7 +810,9 @@
           ctx.stroke();
           ctx.restore();
         }
-        rows.push({...line, coord, edge});
+        // How far the price itself is from the pane's middle: coord is held at
+        // the edge for a price outside the range.
+        rows.push({...line, coord, edge, ...(line.reference ? {away: Math.abs(y - at.height / 2)} : {})});
       }
       if (axis) placeAxisLabels(axis, rows, at, holder.clientWidth);
     }
