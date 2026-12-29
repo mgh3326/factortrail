@@ -587,9 +587,11 @@
     ctx.restore();
   }
 
-  // placeAxisLabels puts the tags on the price axis. The price tags of the
-  // reader and of the key come first, in price order with disjoint rows, then
-  // the evidence numbers, and the reference tags last: they give way.
+  // placeAxisLabels puts the tags on the price axis. When the price tags fit it
+  // together and every evidence number finds a row beside or between them, all
+  // go in price order with disjoint rows, then the numbers. Otherwise the price
+  // tags of the reader and of the key come first, then the numbers, and the
+  // reference tags last: they give way.
   function placeAxisLabels(axis, rows, at, width) {
     const signature = JSON.stringify([rows, at.height, at.width, width]);
     if (axis.dataset.layout === signature) return;
@@ -615,43 +617,61 @@
       return {tag, row, coord: row.coord, height: Math.ceil(height), width};
     });
     const prices = tags.filter(({row}) => !row.reference);
-    let bottom = 0;
-    for (const label of prices) {
-      label.top = Math.max(bottom, label.coord - label.height / 2);
-      bottom = label.top + label.height;
-    }
-    bottom = at.height;
-    for (const label of [...prices].reverse()) {
-      bottom = Math.min(label.top, bottom - label.height);
-      label.top = Math.max(0, bottom);
-      label.tag.style.top = label.top + 'px';
-    }
+    // stack gives labels, in price order, disjoint rows near their prices.
+    const stack = (labels) => {
+      let bottom = 0;
+      for (const label of labels) {
+        label.top = Math.max(bottom, label.coord - label.height / 2);
+        bottom = label.top + label.height;
+      }
+      bottom = at.height;
+      for (const label of [...labels].reverse()) {
+        bottom = Math.min(label.top, bottom - label.height);
+        label.top = Math.max(0, bottom);
+        label.tag.style.top = label.top + 'px';
+      }
+    };
 
     // Evidence numbers use the left of the axis. At a shared price the
     // number and price label can sit side by side without moving either.
-    const occupied = [];
     const axisWidth = width - at.width;
-    for (const row of rows.filter((row) => row.evidence).sort((a, b) => Number(a.dim) - Number(b.dim))) {
+    const numbers = rows.filter((row) => row.evidence).sort((a, b) => Number(a.dim) - Number(b.dim)).map((row) => {
       const tag = makeTag(row);
       tag.classList.add('quiz-axis-evidence');
       const {height, width} = tag.getBoundingClientRect();
-      const limit = Math.floor(at.height - height);
-      const desired = Math.min(limit, Math.max(0, Math.round(row.coord - height / 2)));
-      const obstacles = [...occupied, ...prices.filter((label) => label.width + width + 2 > axisWidth)];
-      const fits = (top) => top >= 0 && top <= limit &&
-        obstacles.every((label) => top + height <= label.top || top >= label.top + label.height);
-      let top;
-      for (let offset = 0; offset <= limit && top === undefined; offset++) {
-        if (fits(desired + offset)) top = desired + offset;
-        else if (fits(desired - offset)) top = desired - offset;
+      return {tag, row, height, width};
+    });
+    // seat gives each number a free row among the price tags of labels and
+    // returns those that got one.
+    const seat = (labels) => {
+      const seated = [];
+      for (const {tag, row, height, width} of numbers) {
+        const limit = Math.floor(at.height - height);
+        const desired = Math.min(limit, Math.max(0, Math.round(row.coord - height / 2)));
+        const obstacles = [...seated, ...labels.filter((label) =>
+          label.width + (label.row.reference && label.row.edge ? EDGE_ARROW : 0) + width + 2 > axisWidth)];
+        const fits = (top) => top >= 0 && top <= limit &&
+          obstacles.every((label) => top + height <= label.top || top >= label.top + label.height);
+        let top;
+        for (let offset = 0; offset <= limit && top === undefined; offset++) {
+          if (fits(desired + offset)) top = desired + offset;
+          else if (fits(desired - offset)) top = desired - offset;
+        }
+        if (top !== undefined) {
+          tag.style.top = top + 'px';
+          seated.push({tag, top, height, width});
+        }
       }
-      if (top === undefined) {
-        tag.remove();
-      } else {
-        tag.style.top = top + 'px';
-        occupied.push({top, height, width});
-      }
+      return seated;
+    };
+
+    if (tags.reduce((sum, label) => sum + label.height, 0) <= at.height) {
+      stack(tags);
+      if (seat(tags).length === numbers.length) return;
     }
+    stack(prices);
+    const occupied = seat(prices);
+    for (const {tag} of numbers) if (!occupied.some((number) => number.tag === tag)) tag.remove();
 
     // A reference tag takes the free row nearest its price. With none it is not
     // drawn; its line stays on the pane. In the shown range first, then nearest

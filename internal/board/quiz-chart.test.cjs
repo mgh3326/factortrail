@@ -619,14 +619,13 @@ function axisPrices(page) {
   });
 }
 
-test("nearby in-range tags each take the free row nearest their price", () => {
+test("nearby in-range tags keep price order and a free row on the axis", () => {
   const prices = ["180", "180.5", "130", "130.5"];
   const items = [{seq: 1, focus: {first: 2 * HOUR, last: 4 * HOUR, prices}}];
   const page = run({tf: "1h", bars: bars(10), items}, {height: 220});
   page.buttons[0].click();
   const labels = Object.fromEntries(axisPrices(page).map(({name, top}) => [name, top]));
-  // 180 is nearer the pane's middle and keeps its own row, so 180.5 goes above.
-  assert.deepEqual(labels, {"기준가 180.5": 17.5, "기준가 180": 32.5, "기준가 130.5": 131.5, "기준가 130": 146.5});
+  assert.deepEqual(labels, {"기준가 180.5": 31.5, "기준가 180": 46.5, "기준가 130.5": 131.5, "기준가 130": 146.5});
 });
 
 test("eight reference prices at an edge all stay inside the 287px phone chart", () => {
@@ -689,6 +688,61 @@ test("on a 92px axis the typed prices and the number stay readable and reference
   assert.deepEqual(boxes.map((box) => box.name),
     ["2차 196", "1차 188", "기준가 184", "진입 180", "기준가 176", "손절 170", "1"]);
   for (const price of prices) assert.ok(has(ops, "moveTo", 0, 400 - 2 * Number(price)), "line of " + price);
+});
+
+// packedPage draws focus prices on a 92px axis with the phone's tag sizes.
+function packedPage(prices, {spots, plan, tagSize = phoneTag} = {}) {
+  const items = [{seq: 1, focus: {first: 2 * HOUR, last: 4 * HOUR, prices}}];
+  const page = run({tf: "1h", bars: bars(10), items, spots}, {height: 112, width: 260, tagSize});
+  if (plan) page.root.quizLivePlan = plan;
+  page.buttons[0].click();
+  paint(page.made);
+  return page;
+}
+
+const EIGHT = ["197", "192", "187", "177", "172", "167", "162", "157"];
+const placed = (page) => page.axis.children.map((tag) => [tag.textContent.replace("기준가 ", "R "), parseFloat(tag.style.top)]);
+
+test("eight reference tags that fit a 92px axis are all drawn, in price order", () => {
+  const boxes = axisBoxes(packedPage(EIGHT));
+  assert.deepEqual(boxes.map((box) => box.name), EIGHT.map((price) => "기준가 " + price));
+  assertApart(boxes, 92);
+  for (const [i, box] of boxes.entries()) if (i) assert.ok(box.top >= boxes[i - 1].bottom, box.name);
+});
+
+test("four typed and two reference tags that fit are all drawn though no free row was left", () => {
+  // Typed tags at their own prices leave gaps of at most 8.5px.
+  const plan = {entry: "180.5", stop: "169", tp1: "192", tp2: "158"};
+  const boxes = axisBoxes(packedPage(["186", "163.5"], {plan}));
+  assert.deepEqual(boxes.map((box) => box.name),
+    ["1차 192", "기준가 186", "진입 180.5", "손절 169", "기준가 163.5", "2차 158"]);
+  assertApart(boxes, 92);
+});
+
+test("tags that do not fit together are placed with the reference tags giving way, as before", () => {
+  const spots = [{n: 1, item: 1, shape: "line", kind: "level", t: 4 * HOUR, price: "160"}];
+  const plan = {entry: "180", stop: "170", tp1: "188", tp2: "196"};
+  const page = packedPage(["199", "192", "184", "176", "168", "164", "158", "155"], {spots, plan});
+  // c015587's rows for this input.
+  assert.deepEqual(placed(page), [["2차 196", 0.5], ["1차 188", 16.5], ["R 184", 78.5], ["진입 180", 32.5],
+    ["R 176", 67.5], ["손절 170", 52.5], ["1", 73]]);
+});
+
+test("a number with no row among all the tags stays, and reference tags give way", () => {
+  // The tags sum to 88px of 92, and no number fits beside one of them.
+  const tagSize = (tag) => ({...phoneTag(tag), ...(tag.className.includes("reference") ? {width: 90} : {})});
+  const spots = [{n: 1, item: 1, shape: "line", kind: "level", t: 4 * HOUR, price: "174"}];
+  const page = packedPage(EIGHT, {spots, tagSize});
+  const boxes = axisBoxes(page);
+  const number = boxes.find((box) => box.name === "1");
+  assert.ok(number, "the number is drawn");
+  assert.equal(number.top, 45); // at its price
+  assert.ok(boxes.length > 1 && boxes.length < 9, "some reference tags give way: " + boxes.map((box) => box.name));
+  assertApart(boxes, 92);
+  const first = placed(page);
+  page.axis.dataset.layout = ""; // place the same rows again
+  paint(page.made);
+  assert.deepEqual(placed(page), first);
 });
 
 test("reference tags are kept inside the range first, then nearest the middle, then the higher price", () => {
