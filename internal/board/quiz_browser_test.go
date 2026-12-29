@@ -448,7 +448,7 @@ function layout() {
     expect(parseFloat(getComputedStyle(el).fontSize) >= 16, 'small input ' + el.name);
   }
   expect(one('.quiz-chart-canvas canvas'), 'no chart');
-  const height = WIDTH < 600 ? 288 : WIDTH >= 1000 ? 520 : 360;
+  const height = WIDTH < 600 ? 287 : WIDTH >= 1000 ? 520 : 360;
   const expected = document.body.classList.contains('quiz-price-focus') ? 120 : height;
   expect(one('.quiz-chart-canvas').clientHeight === expected, 'chart height ' + one('.quiz-chart-canvas').clientHeight);
   for (const el of all('.quiz-prompt, .quiz-line, .quiz-save, .quiz-bar-warning, .quiz-r-box p').filter(shown)) {
@@ -760,7 +760,7 @@ for (const [seq, arrow] of [['1', '↑'], ['2', '↓']]) {
     if (folded) entry.focus();
     else document.activeElement.blur();
     const height = one('.quiz-chart-canvas').clientHeight;
-    expect(height === (folded ? 120 : 288), 'chart height ' + height);
+    expect(height === (folded ? 120 : 287), 'chart height ' + height);
     await twoFrames();
     await twoFrames(); // the resize draws on the frame after it
     one('.quiz-spots').quizRedraw();
@@ -790,7 +790,7 @@ const quizProbeHeld = `
 const loading = one('.quiz-chart-loading');
 expect(shown(loading) && loading.textContent === '차트를 불러오는 중입니다.' && !one('.quiz-chart-canvas canvas'),
   'the chart is not held: ' + loading.textContent);
-expect(one('.quiz-chart-canvas').clientHeight === 288, 'canvas is not at its size: ' + one('.quiz-chart-canvas').clientHeight);
+expect(one('.quiz-chart-canvas').clientHeight === 287, 'canvas is not at its size: ' + one('.quiz-chart-canvas').clientHeight);
 const inView = (el) => {
   const box = el.getBoundingClientRect();
   expect(shown(el) && box.top < innerHeight && box.bottom > 0, 'not in view: ' + el.className + ' at ' + box.top);

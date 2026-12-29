@@ -626,8 +626,8 @@ test("nearby in-range tags keep price order and a free row on the axis", () => {
   assert.deepEqual(labels, {"기준가 180.5": 31.5, "기준가 180": 46.5, "기준가 130.5": 131.5, "기준가 130": 146.5});
 });
 
-test("eight reference prices at an edge all stay inside the 288px phone chart", () => {
-  const height = 288;
+test("eight reference prices at an edge all stay inside the 287px phone chart", () => {
+  const height = 287;
   const above = Array.from({length: 8}, (_, i) => String(158500000 + i * 1000000));
   const below = Array.from({length: 8}, (_, i) => String(i + 1));
   const near = (n, from) => Array.from({length: n}, (_, i) => String(from + i));
