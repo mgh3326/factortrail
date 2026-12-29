@@ -425,7 +425,7 @@ test("on a phone a vertical swipe stays with the page", () => {
 });
 
 test("item controls zoom to the public window and draw only public hints before reveal", () => {
-  const items = [{seq: 1, focus: {first: 2 * HOUR, last: 4 * HOUR, prices: ["96.5"]}}, {seq: 2}];
+  const items = [{seq: 1, focus: {first: 2 * HOUR, last: 4 * HOUR, prices: ["96.50000000"]}}, {seq: 2}];
   const page = run({tf: "1h", bars: bars(10), items});
   page.buttons[0].click();
   assert.deepEqual({...page.made.range}, {from: 0, to: 6});
@@ -433,7 +433,10 @@ test("item controls zoom to the public window and draw only public hints before 
   const ops = paint(page.made);
   assert.ok(has(ops, "fillRect", 40, 0, 60, 400), "time band");
   assert.ok(has(ops, "moveTo", 0, 207) && has(ops, "lineTo", 300, 207), "neutral reference line");
-  assert.deepEqual(ops.filter((o) => o.op === "fillText").map((o) => o.args[0]), ["기준가 96.5"]);
+  assert.deepEqual(ops.filter((o) => o.op === "fillText").map((o) => o.args[0]), []);
+  assert.deepEqual(page.axis.children.map((tag) => tag.textContent), ["기준가 96.5"]);
+  assert.ok(ops.some((o) => o.op === "stroke" && o.strokeStyle === "#0e6a60"));
+  assert.ok(ops.some((o) => o.op === "setLineDash" && o.args[0].join() === "3,4"));
   const info = page.made.series.autoscaleInfoProvider(() => ({priceRange: {minValue: 100, maxValue: 101}}));
   assert.equal(info.priceRange.minValue, 99.965);
   page.buttons[1].click();
@@ -550,20 +553,17 @@ test("a reference price outside the bars' range stays at that edge with its valu
     const page = run({tf: "1h", bars: bars(10), items, ...data}, {height: 220});
     page.buttons[0].click();
     const ops = paint(page.made);
-    return {ops, range: range(page.made), texts: ops.filter((o) => o.op === "fillText" && o.args[0].includes("기준가"))
-      .map((o) => o.args.join(" / ")).sort()};
+    assert.ok(!ops.some((o) => o.op === "fillText" && o.args[0].includes("기준가")));
+    return {ops, range: range(page.made), texts: page.axis.children.map((tag) =>
+      (tag.dataset.edge ? tag.dataset.edge + " " : "") + tag.textContent).sort()};
   };
 
   const {ops, texts, range: fitted} = drawn({});
-  // Inside the range it is drawn as before; outside, one row each, the farthest at the edge.
-  assert.deepEqual(texts, ["↑ 기준가 250 / 296 / 28", "↑ 기준가 300 / 296 / 13", "↓ 기준가 50 / 296 / 196", "기준가 150 / 296 / 96"].sort());
+  assert.deepEqual(texts, ["↑ 기준가 250", "↑ 기준가 300", "↓ 기준가 50", "기준가 150"].sort());
   for (const y of [100, 0.5, 199.5]) assert.ok(has(ops, "moveTo", 0, y) && has(ops, "lineTo", 300, y), "line at " + y);
   assert.deepEqual(fitted, {minValue: 99.965, maxValue: 101.035});
 
-  // With the reveal's boundary in view, the top rows start under its words.
-  assert.deepEqual(drawn({cutoff_t: 5 * HOUR}).texts.filter((t) => t.startsWith("↑")),
-    ["↑ 기준가 250 / 296 / 43", "↑ 기준가 300 / 296 / 28"]);
-
+  assert.deepEqual(drawn({cutoff_t: 5 * HOUR}).texts, texts);
   const edgeOnly = [{seq: 1, focus: {...items[0].focus, prices: ["250", "50", "300"]}}];
   assert.deepEqual(drawn({items: edgeOnly}).texts, texts.filter((t) => /^[↑↓]/.test(t)));
 });
@@ -601,75 +601,50 @@ test("reference prices near the pane edges keep their lines and clear the edge l
   assert.deepEqual({...priceRange}, {minValue: shown.min, maxValue: shown.max});
   page.buttons[0].click();
   const ops = paint(page.made);
-  const at = (text) => ops.find((o) => o.op === "fillText" && o.args[0] === text)?.args;
   for (const price of ["202", "97"]) {
     assert.ok(has(ops, "moveTo", 0, y(Number(price))) && has(ops, "lineTo", 300, y(Number(price))), "line of " + price);
   }
-  assert.deepEqual(at("기준가 202")?.slice(1), [296, 28]);
-  assert.deepEqual(at("기준가 97")?.slice(1), [296, y(97) - 4]);
-  assert.deepEqual(at("↑ 기준가 210")?.slice(1), [296, 43]);
-  assert.deepEqual(at("↓ 기준가 90")?.slice(1), [296, 181]);
+  assert.deepEqual(page.axis.children.map((tag) => [tag.textContent, tag.dataset.edge]),
+    [["기준가 210", "↑"], ["기준가 202", undefined], ["기준가 97", undefined], ["기준가 90", "↓"]]);
 });
 
-test("nearby in-range labels take the nearest free baseline in price order", () => {
-  const items = [{seq: 1, focus: {first: 2 * HOUR, last: 4 * HOUR, prices: ["180", "180.5", "130", "130.5"]}}];
-  const page = run({tf: "1h", bars: bars(10), items}, {height: 220});
-  page.buttons[0].click();
-  const labels = Object.fromEntries(edgeLabels(page.made).map(({name, bottom}) => [name, bottom - 3]));
-  assert.deepEqual(labels, {"기준가 180.5": 35, "기준가 180": 50, "기준가 130.5": 121, "기준가 130": 136});
-});
-
-test("in-range labels use another column when the first has no room", () => {
-  // Two rows fit; four in-range prices use both columns.
-  const prices = ["190", "185", "180", "175"];
-  const items = [{seq: 1, focus: {first: 2 * HOUR, last: 4 * HOUR, prices}}];
-  const page = run({tf: "1h", bars: bars(10), items}, {height: 60, y: (p) => 2 * (190 - p)});
-  page.buttons[0].click();
-  const labels = edgeLabels(page.made);
-  assert.deepEqual(labels.map(({name}) => name).sort(), prices.map((price) => "기준가 " + price).sort());
-  const first = labels.filter((label) => label.right === 296);
-  const second = labels.filter((label) => label.right < 296);
-  assert.equal(first.length, 2); // baselines 13 and 36 leave no gap of 15 px on both sides
-  assert.equal(second.length, 2);
-  for (const [i, box] of labels.entries()) {
-    assert.ok(box.top >= 0 && box.bottom <= 40, box.name);
-    for (const other of labels.slice(i + 1)) assert.ok(!covers(box, other), box.name + " covers " + other.name);
-  }
-});
-
-// edgeLabels are the boxes of the reference price labels on one paint, with
-// text 8 px a character and 14 px high on its baseline.
-function edgeLabels(made) {
-  return paint(made, {measure: (s) => s.length * 8}).filter((o) => o.op === "fillText" && o.args[0].includes("기준가"))
-    .map(({args: [name, x, y, max], textAlign}) => {
-      assert.equal(textAlign, "right");
-      return {name, left: x - Math.min(name.length * 8, max ?? Infinity), right: x, top: y - 11, bottom: y + 3};
-    });
+function axisPrices(page) {
+  const ops = paint(page.made);
+  assert.ok(!ops.some((o) => o.op === "fillText" && o.args[0].includes("기준가")));
+  return page.axis.children.map((tag) => {
+    const top = parseFloat(tag.style.top);
+    return {name: tag.textContent, edge: tag.dataset.edge, top, bottom: top + tag.getBoundingClientRect().height};
+  });
 }
 
-test("eight reference prices at an edge all stay inside the folded phone pane", () => {
-  // The folded pane at 390 px is about 92 px high and 242 px wide.
-  const [width, height] = [242, 92];
+test("nearby in-range tags keep price order and a free row on the axis", () => {
+  const prices = ["180", "180.5", "130", "130.5"];
+  const items = [{seq: 1, focus: {first: 2 * HOUR, last: 4 * HOUR, prices}}];
+  const page = run({tf: "1h", bars: bars(10), items}, {height: 220});
+  page.buttons[0].click();
+  const labels = Object.fromEntries(axisPrices(page).map(({name, top}) => [name, top]));
+  assert.deepEqual(labels, {"기준가 180.5": 31.5, "기준가 180": 46.5, "기준가 130.5": 131.5, "기준가 130": 146.5});
+});
+
+test("eight reference prices at an edge all stay inside the 288px phone chart", () => {
+  const height = 288;
   const above = Array.from({length: 8}, (_, i) => String(158500000 + i * 1000000));
   const below = Array.from({length: 8}, (_, i) => String(i + 1));
   const near = (n, from) => Array.from({length: n}, (_, i) => String(from + i));
   for (const [name, prices] of Object.entries({
     above, below, "four and four": [...near(4, 300), ...near(4, 1)], "five and three": [...near(5, 300), ...near(3, 1)],
   })) {
-    for (const cutoff of [{}, {cutoff_t: 5 * HOUR}]) { // the words at the top take a row
+    for (const cutoff of [{}, {cutoff_t: 5 * HOUR}]) {
       const items = [{seq: 1, focus: {first: 2 * HOUR, last: 4 * HOUR, prices}}];
-      const page = run({tf: "1h", bars: bars(10), items, ...cutoff}, {height: height + 20, width});
+      const page = run({tf: "1h", bars: bars(10), items, ...cutoff}, {height, width: 242});
       page.buttons[0].click();
-      const labels = edgeLabels(page.made);
-      const label = name + (cutoff.cutoff_t ? " under the words" : "");
-      assert.equal(labels.length, 8, label);
-      const top = cutoff.cutoff_t ? 15 : 0;
+      const labels = axisPrices(page);
+      assert.equal(labels.length, 8, name);
       for (const [i, box] of labels.entries()) {
-        assert.ok(box.left >= 0 && box.right <= width && box.top >= top && box.bottom <= height,
-          `${label}: ${box.name} leaves the pane: ${JSON.stringify(box)}`);
-        for (const other of labels.slice(i + 1)) assert.ok(!covers(box, other), `${label}: ${box.name} covers ${other.name}`);
+        assert.ok(box.top >= 0 && box.bottom <= height - 20, box.name);
+        if (i) assert.ok(box.top >= labels[i - 1].bottom, name);
       }
-      assert.deepEqual(labels.map((l) => l.name.replace(/^[↑↓] 기준가 /, "").replaceAll(",", "")).sort(), [...prices].sort(), label);
+      assert.deepEqual(labels.map((l) => l.name.replace("기준가 ", "").replaceAll(",", "")).sort(), [...prices].sort(), name);
     }
   }
 });
@@ -710,35 +685,16 @@ test("an old priced bar mark remains inside the pane when its price is offscreen
   }
 });
 
-test("seven in-range labels one pixel apart stay in the first column in price order", () => {
+test("seven in-range labels one pixel apart stay on the axis in price order", () => {
   const prices = ["149", "148.5", "148", "147.5", "147", "146.5", "146"];
   const items = [{seq: 1, focus: {first: 2 * HOUR, last: 4 * HOUR, prices}}];
   const page = run({tf: "1h", bars: bars(10), cutoff_t: 5 * HOUR, items}, {height: 220});
   page.buttons[0].click();
-  const labels = edgeLabels(page.made);
-  assert.deepEqual(labels.map((label) => label.name).sort(), prices.map((price) => "기준가 " + price).sort());
-  assert.ok(labels.every((label) => label.right === 296), "all seven in the first column");
-  const baselines = prices.map((price) => labels.find((label) => label.name === "기준가 " + price).bottom - 3);
-  for (let i = 1; i < baselines.length; i++) {
-    assert.ok(baselines[i] >= baselines[i - 1] + 15, "price order and a row apart: " + baselines);
-  }
+  const labels = axisPrices(page);
+  assert.deepEqual(labels.map((l) => l.name), prices.map((price) => "기준가 " + price));
   for (const [i, box] of labels.entries()) {
-    assert.ok(box.left >= 0 && box.right <= 300 && box.top >= 0 && box.bottom <= 200, box.name + " inside pane");
-    for (const other of labels.slice(i + 1)) assert.ok(!covers(box, other), box.name + " covers " + other.name);
-  }
-
-  // More labels than rows: only the extras take the second column.
-  const spill = ["190", "185", "175"];
-  const small = run({tf: "1h", bars: bars(10), items: [{seq: 1, focus: {first: 2 * HOUR, last: 4 * HOUR, prices: spill}}]},
-    {height: 60, y: (p) => 2 * (190 - p)});
-  small.buttons[0].click();
-  const extra = edgeLabels(small.made);
-  assert.deepEqual(extra.map((label) => label.name).sort(), spill.map((price) => "기준가 " + price).sort());
-  assert.equal(extra.filter((label) => label.right === 296).length, 2);
-  assert.equal(extra.filter((label) => label.right < 296).length, 1);
-  for (const [i, box] of extra.entries()) {
-    assert.ok(box.left >= 0 && box.right <= 300 && box.top >= 0 && box.bottom <= 40, box.name + " inside pane");
-    for (const other of extra.slice(i + 1)) assert.ok(!covers(box, other), box.name + " covers " + other.name);
+    assert.ok(box.top >= 0 && box.bottom <= 200, box.name);
+    if (i) assert.ok(box.top >= labels[i - 1].bottom, box.name);
   }
 });
 
@@ -755,9 +711,8 @@ test("the visible bottom price has no arrow and the pane edge price gets the dow
   }, {height: 220, y});
   page.buttons[0].click();
   const ops = paint(page.made);
-  const text = (s) => ops.find((o) => o.op === "fillText" && o.args[0] === s);
-  assert.ok(text("기준가 9,303.5"), "the exact visible bottom has no arrow");
-  assert.ok(text("↓ 기준가 9,196.5"), "a price at the pane height gets the down arrow");
+  assert.deepEqual(page.axis.children.map((tag) => [tag.textContent, tag.dataset.edge]),
+    [["기준가 9,303.5", undefined], ["기준가 9,196.5", "↓"]]);
   assert.ok(has(ops, "moveTo", 0, 199) && has(ops, "lineTo", 300, 199), "in-range line");
   assert.ok(has(ops, "moveTo", 0, 199.5) && has(ops, "lineTo", 300, 199.5), "below-range line clamps to 199.5");
 });

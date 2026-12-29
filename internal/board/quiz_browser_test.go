@@ -25,9 +25,9 @@ import (
 // and hints opened (hk 10324), and with every structure chip on (hk 10755).
 func TestQuizQuestionPageInBrowser(t *testing.T) {
 	chrome := testBrowser(t)
-	for _, size := range []struct{ width, height int }{{360, 740}, {390, 844}, {1280, 900}, {1440, 900}} {
+	for _, size := range []struct{ width, height int }{{360, 740}, {390, 844}, {600, 900}, {1280, 900}, {1440, 900}} {
 		probes := map[string]string{}
-		if size.width != 1280 { // the date regression uses a separate desktop width
+		if size.width != 1280 && size.width != 600 { // separate widths for the date and tablet height checks
 			probes = map[string]string{"before": quizProbeBefore, "after": quizProbeAfter, "press": quizProbePress,
 				"hints": quizProbeHints, "hints-after": quizProbeHintsAfter}
 		}
@@ -42,7 +42,7 @@ func TestQuizQuestionPageInBrowser(t *testing.T) {
 			probes["deadline"] = quizProbeDeadline
 			probes["held"] = quizProbeHeld
 		}
-		if size.width == 390 || size.width == 1280 {
+		if size.width == 390 || size.width == 600 || size.width == 1280 {
 			probes["layers"] = quizProbeLayers
 		}
 		for name, probe := range probes {
@@ -448,7 +448,7 @@ function layout() {
     expect(parseFloat(getComputedStyle(el).fontSize) >= 16, 'small input ' + el.name);
   }
   expect(one('.quiz-chart-canvas canvas'), 'no chart');
-  const height = WIDTH < 600 ? 188 : WIDTH >= 1000 ? 520 : 360;
+  const height = WIDTH < 600 ? 288 : WIDTH >= 1000 ? 520 : 360;
   const expected = document.body.classList.contains('quiz-price-focus') ? 120 : height;
   expect(one('.quiz-chart-canvas').clientHeight === expected, 'chart height ' + one('.quiz-chart-canvas').clientHeight);
   for (const el of all('.quiz-prompt, .quiz-line, .quiz-save, .quiz-bar-warning, .quiz-r-box p').filter(shown)) {
@@ -749,39 +749,36 @@ expect(status.textContent.startsWith('저장됨 '), 'the saved state is not draw
 expect(texts() === '1번 값 넣기 · 158,500,000', 'choices after the press: ' + texts());
 `
 
-// The folded phone chart keeps all eight reference prices at an edge inside
-// the pane, none over another, as the real canvas measures them.
+// All eight reference prices fit on the axis, including when folded.
 const quizProbeFolded = `
-const drawn = [];
-const fill = CanvasRenderingContext2D.prototype.fillText;
-CanvasRenderingContext2D.prototype.fillText = function (text, x, y, ...max) {
-  if (String(text).includes('기준가')) {
-    const size = this.measureText(text);
-    drawn.push({text, left: x - Math.min(size.width, max[0] ?? Infinity), right: x,
-      top: y - size.actualBoundingBoxAscent, bottom: y + size.actualBoundingBoxDescent,
-      width: this.canvas.clientWidth, height: this.canvas.clientHeight, align: this.textAlign});
-  }
-  return fill.call(this, text, x, y, ...max);
-};
 const axis = one('.quiz-axis-labels');
 const twoFrames = () => renderedTag(axis, () => true, 'two frames');
 for (const [seq, arrow] of [['1', '↑'], ['2', '↓']]) {
   one('.quiz-step[data-step="' + seq + '"]').click();
-  one('.quiz-slot[data-seq="' + seq + '"] input[name="entry"]').focus();
-  expect(one('.quiz-chart-canvas').clientHeight === 120, 'chart is not folded: ' + one('.quiz-chart-canvas').clientHeight);
-  await twoFrames();
-  await twoFrames(); // the resize draws on the frame after it
-  drawn.length = 0;
-  one('.quiz-spots').quizRedraw();
-  await twoFrames();
-  const labels = [...new Map(drawn.map((label) => [label.text, label])).values()];
-  expect(labels.length === 8 && labels.every((l) => l.text.startsWith(arrow) && l.align === 'right'),
-    arrow + ' labels ' + labels.map((l) => l.text).join(', '));
-  for (const [i, a] of labels.entries()) {
-    expect(a.left >= 0 && a.right <= a.width && a.top >= 0 && a.bottom <= a.height,
-      a.text + ' leaves the ' + a.width + 'x' + a.height + ' pane: ' + [a.left, a.top, a.right, a.bottom].map(Math.round));
-    for (const b of labels.slice(i + 1)) {
-      expect(!(a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom), a.text + ' covers ' + b.text);
+  for (const folded of [false, true]) {
+    const entry = one('.quiz-slot[data-seq="' + seq + '"] input[name="entry"]');
+    if (folded) entry.focus();
+    else document.activeElement.blur();
+    const height = one('.quiz-chart-canvas').clientHeight;
+    expect(height === (folded ? 120 : 288), 'chart height ' + height);
+    await twoFrames();
+    await twoFrames(); // the resize draws on the frame after it
+    one('.quiz-spots').quizRedraw();
+    await twoFrames();
+    const labels = all('.quiz-axis-tag').filter((tag) => tag.textContent.startsWith('기준가 ')).map((tag) => {
+      const box = tag.getBoundingClientRect();
+      const pane = axis.getBoundingClientRect();
+      return {text: tag.textContent, arrow: tag.dataset.edge, left: box.left - pane.left, right: box.right - pane.left,
+        top: box.top - pane.top, bottom: box.bottom - pane.top, width: pane.width, height: pane.height};
+    });
+    expect(labels.length === 8 && labels.every((l) => l.arrow === arrow),
+      arrow + ' labels ' + labels.map((l) => l.text).join(', '));
+    for (const [i, a] of labels.entries()) {
+      expect(a.left >= 0 && a.right <= a.width && a.top >= 0 && a.bottom <= a.height,
+        a.text + ' leaves the ' + a.width + 'x' + a.height + ' pane: ' + [a.left, a.top, a.right, a.bottom].map(Math.round));
+      for (const b of labels.slice(i + 1)) {
+        expect(!(a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom), a.text + ' covers ' + b.text);
+      }
     }
   }
 }
@@ -793,7 +790,7 @@ const quizProbeHeld = `
 const loading = one('.quiz-chart-loading');
 expect(shown(loading) && loading.textContent === '차트를 불러오는 중입니다.' && !one('.quiz-chart-canvas canvas'),
   'the chart is not held: ' + loading.textContent);
-expect(one('.quiz-chart-canvas').clientHeight === 188, 'canvas is not at its size: ' + one('.quiz-chart-canvas').clientHeight);
+expect(one('.quiz-chart-canvas').clientHeight === 288, 'canvas is not at its size: ' + one('.quiz-chart-canvas').clientHeight);
 const inView = (el) => {
   const box = el.getBoundingClientRect();
   expect(shown(el) && box.top < innerHeight && box.bottom > 0, 'not in view: ' + el.className + ' at ' + box.top);
