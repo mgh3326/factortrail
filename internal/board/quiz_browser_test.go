@@ -23,7 +23,8 @@ import (
 // chart folded over many reference prices (hk 10100), with the chart held
 // back while the page is used (hk 10243), with the longest item questions
 // and hints opened (hk 10324), with every structure chip on (hk 10755), and
-// with typed prices and a number crowding the folded axis (hk 11616).
+// with typed prices and a number crowding the folded axis (hk 11616), and
+// with reference prices spread over that axis (hk 11636).
 func TestQuizQuestionPageInBrowser(t *testing.T) {
 	chrome := testBrowser(t)
 	for _, size := range []struct{ width, height int }{{360, 740}, {390, 844}, {600, 900}, {1280, 900}, {1440, 900}} {
@@ -36,6 +37,7 @@ func TestQuizQuestionPageInBrowser(t *testing.T) {
 			probes["answer-controls"] = quizProbeAnswerControls
 			probes["folded"] = quizProbeFolded
 			probes["crowded"] = quizProbeCrowded
+			probes["spread"] = quizProbeSpread
 		}
 		if size.width == 390 || size.width == 1280 {
 			probes["dates"] = quizProbeDates
@@ -66,6 +68,8 @@ func TestQuizQuestionPageInBrowser(t *testing.T) {
 					store.detail = quizEdgePrices()
 				case "crowded":
 					store.detail = quizCrowdedPrices()
+				case "spread":
+					store.detail = quizSpreadPrices()
 				case "hints":
 					store.detail = quizLongText()
 				case "hints-after":
@@ -80,6 +84,9 @@ func TestQuizQuestionPageInBrowser(t *testing.T) {
 				bars := quizBrowserBars{}
 				if name == "crowded" { // nine-digit prices leave no room beside a price tag
 					bars.unit = quizCrowdedUnit
+				}
+				if name == "spread" { // hundredths of the shown range are whole prices
+					bars.unit = quizSpreadUnit
 				}
 				if name == "held" { // one missing bar gives the chart a note to show
 					bars.gap = quizCutoff.Add(-5 * time.Hour)
@@ -313,6 +320,18 @@ func quizCrowdedPrices() predictions.QuizDetail {
 		prices = append(prices, strconv.Itoa(level*quizCrowdedUnit))
 	}
 	d.Items[0].Focus = &predictions.QuizFocus{From: quizCutoff.Add(-24 * time.Hour), Until: quizCutoff.Add(-time.Hour), ReferencePrices: prices}
+	return d
+}
+
+// quizSpreadUnit scales the browser bars for quizSpreadPrices.
+const quizSpreadUnit = 100
+
+// quizSpreadPrices has one plan with eight reference prices spread over the
+// range the bars show, 9,400 to 11,400 and its margins: rows about 10px apart
+// with one wider gap, so that tags placed one by one leave no room for all.
+func quizSpreadPrices() predictions.QuizDetail {
+	d := quizCrowdedPrices()
+	d.Items[0].Focus.ReferencePrices = []string{"11330", "11100", "10865", "10400", "10170", "9935", "9700", "9470"}
 	return d
 }
 
@@ -873,6 +892,33 @@ for (const [i, a] of tags.entries()) {
   }
 }
 expect(lines.size === 8, 'reference lines ' + Array.from(lines).map(Math.round));
+`
+
+// With nothing typed, the folded chart's 92 px pane holds all eight reference
+// tags.
+const quizProbeSpread = `
+const axis = one('.quiz-axis-labels');
+const twoFrames = () => renderedTag(axis, () => true, 'two frames');
+one('.quiz-step[data-step="1"]').click();
+one('.quiz-slot[data-seq="1"] input[name="entry"]').focus();
+expect(one('.quiz-chart-canvas').clientHeight === 120, 'chart is not folded: ' + one('.quiz-chart-canvas').clientHeight);
+await renderedTag(axis, () => all('.quiz-axis-tag').find((tag) => tag.textContent.includes('11,330')), 'the top price');
+await twoFrames(); // the resize draws on the frame after it
+one('.quiz-spots').quizRedraw();
+await twoFrames();
+const pane = axis.getBoundingClientRect();
+const bottom = one('.quiz-chart-canvas tr:last-child').getBoundingClientRect().top;
+const tags = all('.quiz-axis-tag').map((tag) => ({text: tag.textContent, edge: tag.dataset.edge, box: tag.getBoundingClientRect()}));
+const seen = () => tags.map(({text, box}) => text + ' ' + Math.round(box.top - pane.top) + '..' + Math.round(box.bottom - pane.top)).join(', ');
+expect(tags.length === 8 && tags.every((tag) => tag.text.startsWith('기준가 ') && !tag.edge), 'tags: ' + seen());
+for (const [i, a] of tags.entries()) {
+  expect(a.box.top >= pane.top && a.box.bottom <= bottom && a.box.left >= pane.left && a.box.right <= pane.right,
+    a.text + ' leaves the ' + Math.round(bottom - pane.top) + 'px pane: ' + seen());
+  for (const b of tags.slice(i + 1)) {
+    expect(!(a.box.left < b.box.right && b.box.left < a.box.right && a.box.top < b.box.bottom && b.box.top < a.box.bottom),
+      a.text + ' covers ' + b.text + ': ' + seen());
+  }
+}
 `
 
 // With the chart held back, the page is read and an answer is saved. The chart
