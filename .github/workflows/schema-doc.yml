@@ -14,7 +14,6 @@ on:
   push:
     branches:
       - main
-      - wk/schema-doc-12493
     paths:
       - "internal/providers/predictions/migrations/**"
       - "internal/providers/predictions/migrate.go"
