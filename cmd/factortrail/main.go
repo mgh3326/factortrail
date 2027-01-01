@@ -133,7 +133,7 @@ func serve(ctx context.Context, args []string, getenv func(string) string, stdou
 		}
 		usage = collectionusage.NewWithStore(store)
 	}
-	boardHealth, closeReaders, boardRSI, err := openBoardReaders(ctx, cfg)
+	boardHealth, closeReaders, boardRSI, err := openBoardReaders(ctx, cfg, log)
 	if err != nil {
 		return refuse(err)
 	}

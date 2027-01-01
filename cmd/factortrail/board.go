@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strings"
@@ -70,7 +72,7 @@ func health(w http.ResponseWriter, _ *http.Request) {
 // openBoardReaders gives the board process ownership of its optional readers.
 // A db-mode direct auto_trader read needs only the PostgreSQL pool; the Redis
 // reader stays owned by the full direct board reader configuration.
-func openBoardReaders(ctx context.Context, cfg config.Config) (http.HandlerFunc, func(), *boarddata.Postgres, error) {
+func openBoardReaders(ctx context.Context, cfg config.Config, log *slog.Logger) (http.HandlerFunc, func(), *boarddata.Postgres, error) {
 	if cfg.Profile != config.BoardProfile || (cfg.BoardData.PostgresDSN == "" && !cfg.BoardData.Configured()) {
 		return health, func() {}, nil, nil
 	}
@@ -115,7 +117,7 @@ func openBoardReaders(ctx context.Context, cfg config.Config) (http.HandlerFunc,
 	if cache != nil {
 		redisCheck = cache.Check
 	}
-	return boardDataHealth(postgresCheck, redisCheck), closeReaders, db, nil
+	return boardDataHealth(log, postgresCheck, redisCheck), closeReaders, db, nil
 }
 
 // boardPostgresChecks uses the same board pool for startup and readiness.
@@ -144,15 +146,45 @@ func criterionMock(cfg config.Config, db *boarddata.Postgres, upstream criterion
 	return upstream
 }
 
-func boardDataHealth(postgres, redis func(context.Context) error) http.HandlerFunc {
+// boardDataHealth answers /healthz from the board's readers, checked in order
+// under one shared 3 s budget. A failed check logs one line naming the check
+// and why it failed; the error text is not logged, since it can hold a DSN.
+func boardDataHealth(log *slog.Logger, postgres, redis func(context.Context) error) http.HandlerFunc {
+	checks := []struct {
+		name  string
+		check func(context.Context) error
+	}{{"postgres", postgres}, {"redis", redis}}
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
+		start := time.Now()
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 		defer cancel()
-		if postgres(ctx) != nil || redis(ctx) != nil {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
+		for _, c := range checks {
+			checkStart := time.Now()
+			if err := c.check(ctx); err != nil {
+				log.Warn("board health check failed",
+					"check", c.name,
+					"reason", healthFailureReason(r.Context(), ctx),
+					"check_ms", time.Since(checkStart).Milliseconds(),
+					"total_ms", time.Since(start).Milliseconds())
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 		}
 		w.WriteHeader(http.StatusOK)
+	}
+}
+
+// healthFailureReason names why a check failed, tested in this order: the
+// request's own context is done (client_gone), the 3 s budget is past its
+// deadline (deadline), else error.
+func healthFailureReason(request, budget context.Context) string {
+	switch {
+	case request.Err() != nil:
+		return "client_gone"
+	case errors.Is(budget.Err(), context.DeadlineExceeded):
+		return "deadline"
+	default:
+		return "error"
 	}
 }
