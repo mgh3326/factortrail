@@ -1,0 +1,188 @@
+name: schema-doc
+
+# hk 12493: the factortrail schema document, built by tbls from this repository's migrations.
+# The pattern is hk 6105 (auto_trader's schema-doc workflow).
+#
+# Runs on a push to main that touches the predictions migrations, the migrate command or the
+# tbls config, and on workflow_dispatch. Never on a pull request. It gates nothing: it only
+# uploads the artifact ft-schema-doc-factortrail.
+#
+# Hosted runners only: the tbls binary stays off the fleet and the self-hosted hosts, so this
+# job is pinned to ubuntu-latest.
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "internal/providers/predictions/migrations/**"
+      - "internal/providers/predictions/migrate.go"
+      - ".tbls/**"
+      - ".github/workflows/schema-doc.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: schema-doc-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # Throwaway credentials for the service container below, as in ci.yml. None of these is a credential.
+  FACTORTRAIL_PREDICTIONS_POSTGRES_DSN: postgres://postgres:ci-only@127.0.0.1:5432/postgres?sslmode=disable
+  # The same database for tbls (it reads this variable, so the config file holds no DSN).
+  TBLS_DSN: postgres://postgres:ci-only@127.0.0.1:5432/postgres?sslmode=disable
+  # tbls release, checked against this SHA-256 before the tarball is unpacked (same pin as hk 6105).
+  TBLS_VERSION: v1.97.0
+  TBLS_SHA256: 43c81f408495d9b626d0265a6ebb57c6d1c4a5e072d3eecc3e88825cc6c64e9a
+
+jobs:
+  schema-doc:
+    # Hosted runner only. The tbls binary stays off the fleet and the self-hosted hosts.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        # Production's major version.
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00 # v6.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install tbls (checksum checked before unpacking)
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/tbls"
+          mkdir -p "$work"
+          curl -fsSL --retry 3 -o "$work/tbls.tar.gz" \
+            "https://github.com/k1LoW/tbls/releases/download/${TBLS_VERSION}/tbls_${TBLS_VERSION}_linux_amd64.tar.gz"
+          echo "${TBLS_SHA256}  $work/tbls.tar.gz" | sha256sum -c -
+          tar -xzf "$work/tbls.tar.gz" -C "$work" tbls
+          chmod +x "$work/tbls"
+          echo "$work" >> "$GITHUB_PATH"
+          "$work/tbls" version
+
+      - name: Read the PostgreSQL version
+        run: |
+          set -euo pipefail
+          pg_version=$(psql "$FACTORTRAIL_PREDICTIONS_POSTGRES_DSN" -Atc "select current_setting('server_version')")
+          echo "PostgreSQL server_version: $pg_version"
+          case "$pg_version" in
+            17.*) ;;
+            *)
+              echo "::error::expected PostgreSQL 17, found $pg_version"
+              exit 1
+              ;;
+          esac
+          echo "PG_VERSION=$pg_version" >> "$GITHUB_ENV"
+
+      - name: Create the factortrail schema on the empty database
+        # migrate creates neither the schema nor its owner, so the job creates the schema.
+        run: |
+          set -euo pipefail
+          psql "$FACTORTRAIL_PREDICTIONS_POSTGRES_DSN" -v ON_ERROR_STOP=1 -c 'CREATE SCHEMA factortrail'
+
+      - name: "migrate: the first run applies every migration file"
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/migrate-first.log"
+          go run ./cmd/factortrail migrate | tee "$log"
+          expected=$(find internal/providers/predictions/migrations -maxdepth 1 -name '[0-9][0-9][0-9][0-9]_*.sql' -exec basename {} .sql \; | LC_ALL=C sort)
+          count=$(printf '%s\n' "$expected" | grep -c . || true)
+          if [ "$count" = 0 ]; then
+            echo "::error::no migration files found"
+            exit 1
+          fi
+          applied=$(grep '^applied ' "$log" | sed 's/^applied //' | LC_ALL=C sort || true)
+          if ! diff <(printf '%s\n' "$expected") <(printf '%s\n' "$applied"); then
+            echo "::error::the first migrate did not apply exactly the migration files"
+            exit 1
+          fi
+          grep -qx "migrations applied: $count" "$log"
+          echo "MIGRATIONS_APPLIED=$count" >> "$GITHUB_ENV"
+          echo "first migrate applied $count of $count migration files"
+
+      - name: "migrate: the second run applies nothing"
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/migrate-second.log"
+          go run ./cmd/factortrail migrate | tee "$log"
+          if grep -q '^applied ' "$log"; then
+            echo "::error::the second migrate applied a migration"
+            exit 1
+          fi
+          grep -qx 'migrations applied: 0' "$log"
+          echo "second migrate applied 0"
+
+      - name: "tbls: document the factortrail schema, then check it against the catalog"
+        run: |
+          set -euo pipefail
+          start=$(date +%s)
+          out="schema-doc-out"
+          cfg_dir="$RUNNER_TEMP/tbls-config"
+          mkdir -p "$cfg_dir" "$out"
+          cfg="$cfg_dir/factortrail.yml"
+          # The repo config names the schema; the job adds the description and the output folder.
+          {
+            cat .tbls/factortrail.yml
+            printf 'desc: "%s"\n' "schema-doc (hk 12493): tbls from the migrations; PostgreSQL ${PG_VERSION}; ${MIGRATIONS_APPLIED} migrations applied by the first migrate"
+            printf 'docPath: "%s"\n' "$out"
+          } > "$cfg"
+          tbls doc --config "$cfg" --er-format mermaid
+          tbls out --config "$cfg" -t json > "$out/schema.json.tmp"
+          mv "$out/schema.json.tmp" "$out/schema.json"
+
+          tbls_tables=$(jq '.tables | length' "$out/schema.json")
+          catalog_tables=$(psql "$TBLS_DSN" -Atc "select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'factortrail' and c.relkind in ('r','p','v','m','f')")
+          echo "factortrail: tbls tables=$tbls_tables catalog relations=$catalog_tables"
+          if [ "$tbls_tables" = "0" ]; then
+            echo "::error::tbls documents zero tables"
+            exit 1
+          fi
+          if [ "$tbls_tables" != "$catalog_tables" ]; then
+            echo "::error::tbls documents $tbls_tables tables, the database has $catalog_tables"
+            exit 1
+          fi
+          # Same schema-qualified names on both sides (tbls writes schema.table).
+          if ! diff \
+            <(jq -r '.tables[].name' "$out/schema.json" | LC_ALL=C sort) \
+            <(psql "$TBLS_DSN" -Atc "select n.nspname || '.' || c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'factortrail' and c.relkind in ('r','p','v','m','f')" | LC_ALL=C sort); then
+            echo "::error::table names differ from the database catalog"
+            exit 1
+          fi
+
+          # The reader joins README.md and the other .md files: that is the size that must stay small.
+          joined=$( (cat "$out/README.md"; find "$out" -maxdepth 1 -name '*.md' ! -name README.md -print | LC_ALL=C sort | xargs -r cat) | wc -c | tr -d ' ')
+          echo "factortrail: documented tables=$tbls_tables joined_bytes=$joined"
+          if [ "$joined" -gt 950000 ]; then
+            echo "::error::joined size $joined is above 950000 bytes"
+            exit 1
+          fi
+          end=$(date +%s)
+          echo "tbls step seconds: $((end - start))"
+
+      - name: Upload ft-schema-doc-factortrail
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ft-schema-doc-factortrail
+          path: schema-doc-out
+          if-no-files-found: error

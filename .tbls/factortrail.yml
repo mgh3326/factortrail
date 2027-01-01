@@ -1,0 +1,5 @@
+# tbls config for the factortrail schema (hk 12493). The workflow adds desc and docPath and passes
+# this file with --config. The include list limits tbls to this schema: search_path in the DSN
+# does not, and tbls names tables schema.table.
+name: factortrail
+include: ["factortrail.*"]
