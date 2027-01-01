@@ -45,6 +45,11 @@ type Errors struct {
 	redact []string
 	traces bool
 	issues *issueLimiter
+
+	// healthzMu guards healthzRun: the 5xx answers in a row on /healthz in
+	// this process. Any answer below 500 sets it back to 0.
+	healthzMu  sync.Mutex
+	healthzRun int
 }
 
 // Issue bound: one issue key sends at most issueBound error events in any

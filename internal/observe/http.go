@@ -77,12 +77,39 @@ func BoardRoute(path string) string {
 	}
 }
 
+// healthzReportFrom is the run of 5xx answers in a row on /healthz from which
+// each one is reported to Sentry. A probe that fails once or twice is not an
+// incident; the third in a row is.
+const healthzReportFrom = 3
+
+// answer records the status of one answer on label and says whether a 5xx
+// answer on it goes to Sentry. On /healthz a 5xx counts toward the run in a
+// row and is reported from the healthzReportFrom-th on; any answer below 500
+// ends the run. Every other route's 5xx is reported.
+func (e *Errors) answer(label string, status int) bool {
+	if label != routeHealthz {
+		return status >= 500
+	}
+	if e == nil {
+		return false
+	}
+	e.healthzMu.Lock()
+	defer e.healthzMu.Unlock()
+	if status < 500 {
+		e.healthzRun = 0
+		return false
+	}
+	e.healthzRun++
+	return e.healthzRun >= healthzReportFrom
+}
+
 // Instrument wraps the main listener's handler. For each request it counts and
 // times the request by its fixed route, records the response size, and
-// recovers a panic into a 500 response. It reports a panic or a 5xx to Sentry
-// with the request shape, which Sentry scrubs. When tracing is on, each
-// request is also a Sentry transaction named by its route, except /healthz,
-// and each Stage opened in the handler is a child span.
+// recovers a panic into a 500 response. It reports a panic to Sentry always,
+// and a 5xx to Sentry with the request shape, which Sentry scrubs; on
+// /healthz a 5xx is reported only from the third in a row (see answer). When
+// tracing is on, each request is also a Sentry transaction named by its route,
+// except /healthz, and each Stage opened in the handler is a child span.
 //
 // Every response carries an X-Request-Id, and one with stages carries a
 // Server-Timing header with their durations.
@@ -151,9 +178,12 @@ func (h *instrumented) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// The recovered value is not interpolated: it can carry anything the
 			// handler was formatting, and no scrubber recognizes every credential
 			// shape. The type is enough to triage.
+			h.errs.answer(label, sw.status)
 			h.errs.CaptureError(r, fmt.Errorf("panic serving %s: %T", label, rec), map[string]string{"route": label})
-		case sw.status >= 500:
-			h.errs.CaptureError(r, fmt.Errorf("HTTP %d serving %s", sw.status, label), map[string]string{"route": label, "class": statusClass(sw.status)})
+		default:
+			if h.errs.answer(label, sw.status) {
+				h.errs.CaptureError(r, fmt.Errorf("HTTP %d serving %s", sw.status, label), map[string]string{"route": label, "class": statusClass(sw.status)})
+			}
 		}
 		h.done(label, sw, tr, start)
 	}()

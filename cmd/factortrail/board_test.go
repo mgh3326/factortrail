@@ -286,7 +286,7 @@ func TestBoardDataHealth(t *testing.T) {
 			}
 			rec := httptest.NewRecorder()
 			req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
-			boardDataHealth(check(tc.dbFailed), check(tc.cacheFailed)).ServeHTTP(rec, req)
+			boardDataHealth(slog.New(slog.DiscardHandler), check(tc.dbFailed), check(tc.cacheFailed)).ServeHTTP(rec, req)
 			if rec.Code != tc.want || rec.Body.Len() != 0 || rec.Header().Get("Cache-Control") != "no-store" {
 				t.Fatalf("health: status %d, body length %d, cache %q", rec.Code, rec.Body.Len(), rec.Header().Get("Cache-Control"))
 			}
@@ -463,7 +463,7 @@ func TestBoardUpbitReadersCheckStartupAndReadiness(t *testing.T) {
 	}
 	probeErr = permissionDenied
 	rec := httptest.NewRecorder()
-	boardDataHealth(check, ping).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	boardDataHealth(slog.New(slog.DiscardHandler), check, ping).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	if rec.Code != http.StatusServiceUnavailable || rec.Body.Len() != 0 {
 		t.Fatalf("readiness after grant loss = %d %q", rec.Code, rec.Body.String())
 	}

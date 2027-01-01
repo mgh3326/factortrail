@@ -348,7 +348,7 @@ func TestBoardStartsWhenMockReadCheckFails(t *testing.T) {
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logs, nil))
 	handler, err := newBoardHandler(ctx, cfg, logger, observe.NewMetrics(), reports,
-		boardDataHealth(func(context.Context) error { return nil }, func(context.Context) error { return nil }), db, nil)
+		boardDataHealth(logger, func(context.Context) error { return nil }, func(context.Context) error { return nil }), db, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
